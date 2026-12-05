@@ -26,5 +26,13 @@ mcp.example.org {
 			roll_keep     5
 			roll_keep_for 720h
 		}
+		# The API key must never reach the log (Caddy only redacts Authorization and Cookie by default).
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Api-Key delete
+				request>headers>Authorization delete
+			}
+		}
 	}
 }
