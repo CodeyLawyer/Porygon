@@ -8,10 +8,16 @@ Pronovo, EDÖB, BACS, BAKOM, EnDK, EnergieSchweiz and commentaries on cantonal b
 A weekly crawler builds a SQLite full-text index (with local OCR for scanned PDFs). The full list
 of sources, with access and usage notes, is in [`SOURCES.md`](SOURCES.md).
 
-> **Disclaimer.** Independent project, not affiliated with any of the authorities named. Results are
-> extracts of documents, not legal advice and not legally binding; always check the original.
-> Check the terms of use of every source before you run it, in particular for public or commercial reuse.
-> No document content is part of this repository.
+> **Disclaimer: use and copying at your own risk.** The software is provided "as is", without
+> warranty of any kind and without any liability of the author, to the extent permitted by law
+> (see sections 7 and 8 of the [Apache License 2.0](LICENSE)). In particular:
+> - Independent project, not affiliated with any of the authorities or organisations named.
+> - Results are extracts of documents, not legal advice and not legally binding. They may be
+>   incomplete, outdated or wrong (including OCR errors); always check the original.
+> - You are responsible for operating it lawfully: check the terms of use of every source before
+>   you run it, in particular for public or commercial reuse, and comply with data protection and
+>   your organisation's rules. No document content is part of this repository.
+> - You are responsible for securing your own deployment (keys, network, updates).
 
 > **VSE member documents (optional): access only in agreement with the VSE.** The code contains an
 > optional crawler for the member area of strom.ch. It is inactive without credentials. Using it
