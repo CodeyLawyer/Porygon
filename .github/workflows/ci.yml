@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-ocr.txt
+      - name: Syntax check
+        run: python -m compileall -q server.py store.py crawler.py vse.py ocr.py sites.py smoke_test.py
+      - name: Import check (server starts with a dummy key, no network)
+        run: python -c "import server, crawler, store, sites, vse, ocr; print('imports ok')"
+        env:
+          MCP_API_KEY: ci-dummy-key-not-a-secret
+      - name: No secrets committed
+        run: |
+          if git ls-files | grep -E '(^|/)\.env(\.crawler)?$|\.db$'; then
+            echo "Secret or database file is tracked"; exit 1
+          fi
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build server image
+        run: docker build --target server -t porygon:ci .
+      - name: Build crawler image
+        run: docker build --target crawler -t porygon-crawler:ci .
