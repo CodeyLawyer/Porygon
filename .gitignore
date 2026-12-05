@@ -1,0 +1,9 @@
+*.db
+*.db-*
+*.pyc
+.env
+.env.crawler
+.venv/
+__pycache__/
+data/
+.vscode/

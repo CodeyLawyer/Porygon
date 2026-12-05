@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="de-CH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Porygon – Anleitung</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2430; --muted: #5b6676; --line: #dde1e8;
+    --accent: #0b5cad; --code-bg: #eef1f5; --warn-bg: #fff6e0; --warn-line: #e6c36a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161c; --card: #1b2129; --text: #e6e9ee; --muted: #9aa5b5; --line: #2c3541;
+      --accent: #6db3f2; --code-bg: #262e39; --warn-bg: #2d2713; --warn-line: #7a6522;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 1.7rem; margin: 0 0 4px; }
+  h2 { font-size: 1.25rem; margin: 0 0 10px; }
+  p, ul, ol { margin: 0 0 10px; }
+  .lead { color: var(--muted); margin-bottom: 20px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+            padding: 18px 18px 10px; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: .95rem; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; width: 34%; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9em; }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code-bg); padding: 12px; border-radius: 8px; overflow-x: auto; margin: 0 0 12px; }
+  pre code { background: none; padding: 0; }
+  .note { background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 8px;
+          padding: 10px 12px; margin-bottom: 12px; }
+  a { color: var(--accent); }
+  li { margin-bottom: 4px; }
+  footer { color: var(--muted); font-size: .85rem; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Porygon</h1>
+  <p class="lead">Ein MCP-Server, der KI-Assistenten Zugriff auf Dokumente der ElCom, des Bundes und
+  weiterer Fachstellen gibt, dazu Kommentare zum kantonalen Baurecht.</p>
+
+  <section>
+    <h2>Was ist das?</h2>
+    <p>Ein KI-Assistent (zum Beispiel in Microsoft Copilot Studio) kann über diesen Server in den
+    Dokumenten <strong>suchen</strong> und sie <strong>lesen</strong>. Der Server liefert Textauszüge mit
+    Link zum Original. Die Antwort formuliert der Assistent.</p>
+    <p>Quellen: ElCom (Weisungen, Mitteilungen, Verfügungen, Berichte, FAQ), ESTI, BFE, Swissgrid,
+    Pronovo, EDÖB, BACS, BAKOM, EnDK, EnergieSchweiz, Baurechts-Kommentare mehrerer Kantone sowie
+    Dokumente von Branchenverbänden (Zugriff eingeschränkt).</p>
+  </section>
+
+  <section>
+    <h2>Verbindungsdaten</h2>
+    <table>
+      <tr><th>Server-URL</th><td><code>__MCP_URL__</code></td></tr>
+      <tr><th>Protokoll</th><td>MCP, Transport «Streamable HTTP»</td></tr>
+      <tr><th>Authentifizierung</th><td>API-Key im Header <code>x-api-key</code></td></tr>
+      <tr><th>API-Key</th><td>Erhältst du vom Betreiber. Wie ein Passwort behandeln: nicht in Chats,
+        E-Mails oder Dokumente kopieren.</td></tr>
+      <tr><th>Gesundheitscheck</th><td><a href="/health"><code>/health</code></a> (antwortet mit «ok»)</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Anschliessen</h2>
+
+    <h3>Microsoft Copilot Studio</h3>
+    <ol>
+      <li>Agent öffnen, <em>Tools</em> &rarr; <em>Tool hinzufügen</em> &rarr; <em>Model Context Protocol</em>
+        (die Bezeichnungen können je nach Version abweichen).</li>
+      <li>Name und Beschreibung eingeben, zum Beispiel «Porygon: ElCom- und Energie-Dokumente».</li>
+      <li>Server-URL: <code>__MCP_URL__</code></li>
+      <li>Authentifizierung: <em>API-Schlüssel</em>, Typ <em>Header</em>, Name <code>x-api-key</code>,
+        Wert: dein API-Key.</li>
+      <li>Verbindung erstellen und die Tools dem Agenten hinzufügen. Wenn später Tools dazukommen:
+        die Verbindung aktualisieren.</li>
+    </ol>
+
+    <h3>Claude Code (Kommandozeile)</h3>
+<pre><code>claude mcp add --transport http porygon __MCP_URL__ \
+  --header "x-api-key: DEIN_API_KEY"</code></pre>
+
+    <h3>MCP Inspector (zum Ausprobieren)</h3>
+<pre><code>npx @modelcontextprotocol/inspector</code></pre>
+    <p>Transport <em>Streamable HTTP</em>, Server-URL wie oben, Header <code>x-api-key</code> hinzufügen.</p>
+
+    <h3>Schneller Test mit curl</h3>
+<pre><code>curl -s __MCP_URL__ \
+  -H "x-api-key: DEIN_API_KEY" -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</code></pre>
+  </section>
+
+  <section>
+    <h2>Beispiel-Fragen an den Assistenten</h2>
+    <ul>
+      <li>«Welche ElCom-Weisungen betreffen die Grundversorgung?»</li>
+      <li>«Gibt es ElCom-Verfügungen zu Smart Metern?»</li>
+      <li>«Was sagt das Baurecht im Kanton Thurgau zu Abstandsvorschriften?» (Kanton immer nennen)</li>
+      <li>«Welche Meldepflicht gilt bei Cyberangriffen auf kritische Infrastrukturen?»</li>
+      <li>«Welche ESTI-Weisungen gibt es zu Anschlussleitungen?»</li>
+      <li>«Was ist in den letzten 14 Tagen bei ElCom und BFE neu?»</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Verfügbare Tools</h2>
+    <table>
+      <tr><th>Tool</th><td>Zweck</td></tr>
+      <tr><th><code>search_documents</code></th><td>Volltextsuche mit Textausschnitten (Quelle wählbar)</td></tr>
+      <tr><th><code>get_indexed_document</code></th><td>Treffer vollständig lesen</td></tr>
+      <tr><th><code>quellen_uebersicht</code></th><td>Übersicht über Quellen, Anzahl Dokumente, Indexstand und passende Tools</td></tr>
+      <tr><th><code>list_neuigkeiten</code></th><td>Neue und geänderte Dokumente seit einem Datum (Stand: wöchentlicher Crawl)</td></tr>
+      <tr><th><code>list_weisungen</code>, <code>get_weisung</code></th><td>ElCom-Weisungen, immer aktuell</td></tr>
+      <tr><th><code>list_mitteilungen</code>, <code>get_mitteilung</code></th><td>ElCom-Mitteilungen</td></tr>
+      <tr><th><code>list_berichte</code>, <code>get_bericht</code></th><td>Berichte und Studien</td></tr>
+      <tr><th><code>list_dokumente</code>, <code>get_dokument</code></th><td>Verfügungen, Stellungnahmen, Newsletter,
+        ESTI, BFE, Swissgrid u.a.</td></tr>
+      <tr><th><code>list_baukommentare</code>, <code>get_baukommentar</code></th><td>Kommentare zum kantonalen Baurecht</td></tr>
+      <tr><th><code>search_faq</code></th><td>Häufige Fragen (ElCom, BFE Herkunftsnachweis)</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Wichtige Hinweise</h2>
+    <div class="note">Die Ergebnisse sind <strong>Auszüge aus Dokumenten</strong> und keine Rechtsberatung.
+    Vor einer Verwendung gegen das Original prüfen, bei rechtlichen Fragen die zuständige Fachstelle
+    beiziehen. Kommentare zum Baurecht sind nicht rechtsverbindlich.</div>
+    <ul>
+      <li><strong>Aktualität:</strong> Die Volltextsuche wird wöchentlich aktualisiert. Die <code>list_*</code>-Tools
+        lesen die Websites live.</li>
+      <li><strong>Gesetzestexte und Gerichtsentscheide</strong> sind nicht enthalten. Dafür gibt es einen anderen
+        MCP-Server (opencaselaw).</li>
+      <li><strong>Gescannte PDFs</strong> sind per Texterkennung (OCR) erfasst und können Fehler enthalten.</li>
+      <li><strong>Datenschutz:</strong> Keine Personen- oder Kundendaten in Fragen eingeben.</li>
+      <li><strong>Nutzungsrechte:</strong> Einzelne Quellen behalten sich Rechte vor. Die Inhalte nur intern
+        verwenden und nicht weitergeben.</li>
+    </ul>
+  </section>
+
+  <footer>Porygon &middot; Fragen zum Betrieb und API-Key: Betreiber des Servers.</footer>
+</main>
+</body>
+</html>

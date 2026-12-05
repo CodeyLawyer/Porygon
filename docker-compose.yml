@@ -1,0 +1,54 @@
+# Porygon: MCP server + weekly crawler sharing one SQLite volume.
+# Behind a reverse proxy on an external Docker network named `edge` (create it once:
+# `docker network create edge`): no published ports, memory/CPU limits, log rotation, hardened
+# container, health endpoint, secrets in env files (chmod 600).
+#
+#   docker compose up -d --build
+#   docker compose run --rm crawler python crawler.py --once --sources baurecht   # manual run
+#   docker compose exec -e MCP_URL=http://127.0.0.1:8000/mcp porygon python smoke_test.py
+name: porygon
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  porygon:
+    <<: *hardening
+    build: {context: ., target: server}
+    image: porygon:latest
+    env_file: .env               # MCP_API_KEY, ALLOWED_HOSTS, EXPOSE_VSE (no VSE credentials here)
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      - porygon-data:/data       # read-write mount is needed even for read-only SQLite (WAL)
+    networks:
+      default: {}
+      edge:
+        aliases: [porygon]       # Caddy: reverse_proxy porygon:8000
+
+  crawler:
+    <<: *hardening
+    build: {context: ., target: crawler}   # same code plus Tesseract OCR for scanned PDFs
+    image: porygon-crawler:latest
+    command: ["python", "crawler.py", "--loop"]
+    env_file: .env.crawler       # VSE_USER, VSE_PASSWORD (only this container sees them)
+    healthcheck:
+      disable: true
+    mem_limit: 768m
+    cpus: 0.5
+    volumes:
+      - porygon-data:/data
+
+volumes:
+  porygon-data:
+
+networks:
+  edge:
+    external: true

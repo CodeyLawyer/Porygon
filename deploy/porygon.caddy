@@ -1,0 +1,30 @@
+# Example: Porygon behind a shared Caddy reverse proxy on a Docker host.
+#
+# Adapt the hostname and the snippet names to your own setup, then:
+#   1. create a DNS record for the hostname (DNS only, no CDN proxy needed), and
+#   2. start the stack: docker compose up -d
+#   3. validate and reload (do not restart) Caddy:
+#        caddy validate --config /etc/caddy/Caddyfile
+#        caddy reload   --config /etc/caddy/Caddyfile
+#
+# The MCP endpoint is protected by the API key (x-api-key); /health is public and returns "ok".
+# `import hardening` refers to an optional snippet of your own (security headers); remove if unused.
+
+mcp.example.org {
+	encode zstd gzip
+
+	import hardening
+
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# Service alias on the shared proxy network (see docker-compose.yml).
+	reverse_proxy porygon:8000
+
+	log {
+		output file /var/log/caddy/porygon.access.log {
+			roll_size     10MB
+			roll_keep     5
+			roll_keep_for 720h
+		}
+	}
+}
