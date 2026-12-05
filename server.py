@@ -143,7 +143,7 @@ MAX_PDF_BYTES = 25 * 1024 * 1024
 DEFAULT_MAX_CHARS = 20_000
 HARD_MAX_CHARS = 50_000
 HTTP_TIMEOUT = 30.0
-USER_AGENT = "porygon-elcom-mcp/1.0"
+USER_AGENT = "porygon-elcom-mcp/1.0 (+https://github.com/CodeyLawyer/Porygon)"
 
 API_KEY = os.environ.get("MCP_API_KEY", "").strip()
 # Public URL of the MCP endpoint, shown on the instruction page, e.g. https://mcp.example.org/mcp

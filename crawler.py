@@ -42,7 +42,7 @@ CRAWL_HOUR = int(os.environ.get("CRAWL_HOUR", "3"))
 CRAWL_WEEKDAY = int(os.environ["CRAWL_WEEKDAY"]) if os.environ.get("CRAWL_WEEKDAY", "").strip() else None
 MAX_CONSECUTIVE_FAILURES = 5
 OCR_ENABLED = ocr.available()  # only true in the crawler image (Tesseract installed)
-UA = "porygon-elcom-mcp/1.0 (weekly index, low rate; contact: see operator)"
+UA = "porygon-elcom-mcp/1.0 (weekly index, low rate; +https://github.com/CodeyLawyer/Porygon)"
 
 
 class Abort(Exception):
