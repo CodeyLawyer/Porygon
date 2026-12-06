@@ -1,0 +1,29 @@
+name: Status monitor
+
+# External check of the public /status page (one word; 200 = ok/degraded, 503 = stale/failed/nodata).
+# A failed run is the alarm: GitHub mails the person who last changed this schedule. Only the status code is read.
+# The address is a repository VARIABLE (Settings > Secrets and variables > Actions > Variables > STATUS_URL,
+# e.g. https://<host>/status), so it is not written into the public repository.
+# Scheduled runs can be delayed by GitHub, and GitHub switches schedules off after 60 days without repository
+# activity: this is a second line next to the alert mails of the crawler, not a replacement.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check /status
+        env:
+          STATUS_URL: ${{ vars.STATUS_URL }}
+        run: |
+          if [ -z "$STATUS_URL" ]; then echo "::error::repository variable STATUS_URL is not set"; exit 2; fi
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 --retry 2 --retry-delay 10 "$STATUS_URL" || true)"
+          echo "status page answered: $code"
+          [ "$code" = "200" ]
