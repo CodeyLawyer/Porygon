@@ -7,7 +7,9 @@ Load is kept low on purpose: one request at a time, a pause (default 3 s plus ji
 requests, conditional requests (ETag / Last-Modified, unchanged files are not downloaded again),
 robots.txt is honoured, the run aborts after 5 consecutive failures or on HTTP 429.
 Config (env): PORYGON_DB, CRAWL_SOURCES, CRAWL_DELAY, CRAWL_INTERVAL_DAYS, CRAWL_HOUR, CRAWL_WEEKDAY,
-VSE_USER, VSE_PASSWORD (never logged).
+VSE_USER, VSE_PASSWORD (never logged), SMTP_* / ALERT_* (see alert.py), CRAWL_MIN_LISTED_RATIO.
+A run counts as failed (and an alert mail is sent) when nothing is listed, the listing collapses below
+50 % of the last good run (the index is then not purged) or more than half of the documents fail.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+import alert
 import ocr
 import sites
 import server  # listings, URL allowlist and text extraction are shared with the server
@@ -41,6 +44,11 @@ CRAWL_HOUR = int(os.environ.get("CRAWL_HOUR", "3"))
 # optional fixed weekday for the weekly run: 0=Monday ... 6=Sunday (empty = any day)
 CRAWL_WEEKDAY = int(os.environ["CRAWL_WEEKDAY"]) if os.environ.get("CRAWL_WEEKDAY", "").strip() else None
 MAX_CONSECUTIVE_FAILURES = 5
+# a run counts as failed when fewer than this share of the last good run's documents is listed,
+# or when more than MAX_FAILED_RATIO of the listed documents could not be fetched (block, robots, 4xx)
+MIN_LISTED_RATIO = float(os.environ.get("CRAWL_MIN_LISTED_RATIO", "0.5"))
+MAX_FAILED_RATIO = 0.5
+MIN_LISTED_FOR_RATIO = 10  # below this many documents the ratios are not meaningful
 OCR_ENABLED = ocr.available()  # only true in the crawler image (Tesseract installed)
 UA = "porygon-elcom-mcp/1.0 (weekly index, low rate; +https://github.com/CodeyLawyer/Porygon)"
 
@@ -215,7 +223,7 @@ async def baurecht_targets() -> list[Target]:
 
 async def crawl_source(
     con: sqlite3.Connection, source: str, targets: list[Target], http: Polite,
-    max_bytes: int = server.MAX_PDF_BYTES, limit: int | None = None,
+    max_bytes: int = server.MAX_PDF_BYTES, limit: int | None = None, prev_listed: int | None = None,
 ) -> dict:
     stats = {"listed": len(targets), "fetched": 0, "unchanged": 0, "failed": 0}
     now = time.time()
@@ -299,8 +307,8 @@ async def crawl_source(
             # 4xx on a single file (moved, removed) is not a server problem; 5xx counts as failure streak
             stats["failed"] += 1
             log.warning("%s: HTTP %s", t.url, exc.response.status_code)
-            if exc.response.status_code >= 500:
-                consecutive += 1
+            if exc.response.status_code >= 500 or exc.response.status_code == 403:
+                consecutive += 1  # 403 in a row looks like a block, not like a removed file
         except (httpx.HTTPError, ValueError, RuntimeError) as exc:
             con.execute("UPDATE docs SET seen_at=? WHERE id=?", (now, t.id))
             stats["failed"] += 1
@@ -313,7 +321,12 @@ async def crawl_source(
             log.warning("%s: unreadable (%s)", t.url, exc)
         if consecutive >= MAX_CONSECUTIVE_FAILURES:
             raise Abort(f"{MAX_CONSECUTIVE_FAILURES} consecutive failures, stopping this run")
-    if not limit and stats["listed"]:
+    if not limit and stats["listed"] and prev_listed and stats["listed"] < prev_listed * MIN_LISTED_RATIO:
+        # the listing collapsed compared with the last good run: probably a layout change or a block,
+        # so nothing is purged (evaluate() turns this into a failed run and an alert)
+        stats["collapsed"] = True
+        log.error("listing collapsed (%d, last good run %d): index not purged", stats["listed"], prev_listed)
+    elif not limit and stats["listed"]:
         # documents no longer listed on the site disappear from the index
         # press releases are only listed for a few months on the site: keep the accumulated archive
         gone = con.execute(
@@ -329,6 +342,8 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
     started = time.time()
     log.info("== source %s", source)
     note, ok, stats = "", 0, {"listed": 0, "fetched": 0, "unchanged": 0, "failed": 0}
+    prev = store.last_run(con, source)
+    prev_listed = prev["listed"] if prev else None
     try:
         if source in ("elcom", "baurecht") or source in FACH_SOURCES:
             if source == "elcom":
@@ -338,13 +353,14 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
             else:
                 targets = await fach_targets(FACH_SOURCES[source], source)
             async with httpx.AsyncClient(timeout=60, follow_redirects=False, headers={"User-Agent": UA}) as c:
-                stats = await crawl_source(con, source, targets, Polite(c, server._check_url), limit=limit)
+                stats = await crawl_source(con, source, targets, Polite(c, server._check_url), limit=limit,
+                                           prev_listed=prev_listed)
         elif source in sites.SITES:
             async with httpx.AsyncClient(timeout=60, follow_redirects=False, headers={"User-Agent": UA}) as c:
                 polite = Polite(c, check_site_url)
                 targets = await site_targets(sites.SITES[source], polite)
                 log.info("%s: %d targets selected", source, len(targets))
-                stats = await crawl_source(con, source, targets, polite, limit=limit)
+                stats = await crawl_source(con, source, targets, polite, limit=limit, prev_listed=prev_listed)
         elif source == "vse":
             user, pw = os.environ.get("VSE_USER", ""), os.environ.get("VSE_PASSWORD", "")
             if not user or not pw:
@@ -366,12 +382,17 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
                                   i.title, i.url, i.date) for i in pdfs]
                 # follow_redirects=True is needed for the login only; files are fetched via Polite
                 c.follow_redirects = False
-                stats = await crawl_source(con, "vse", targets, polite, limit=limit)
+                stats = await crawl_source(con, "vse", targets, polite, limit=limit, prev_listed=prev_listed)
         else:
             raise ValueError(f"unknown source {source}")
-        ok = 0 if limit else 1  # test runs (--limit) must not count as a complete weekly run
+        problem = evaluate(stats, prev_listed, limit)
         if limit:
-            note = "test run (--limit)"
+            note = "test run (--limit)"  # test runs must not count as a complete weekly run
+        elif problem:
+            note = problem
+            log.error("%s: %s", source, note)
+        else:
+            ok = 1
     except Abort as exc:
         note = str(exc)
         log.error("%s: %s", source, note)
@@ -385,6 +406,28 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
     )
     con.commit()
     log.info("%s done: %s ok=%s %s", source, stats, ok, note)
+    if not limit:  # alerts only for complete runs; failures never break the crawler
+        try:
+            if ok:
+                alert.resolve(con, source, stats)
+            else:
+                alert.raise_alert(con, source, note or "run failed", stats)
+        except Exception as exc:  # noqa: BLE001
+            log.error("alerting failed: %s", type(exc).__name__)
+
+
+def evaluate(stats: dict, prev_listed: int | None, limit: int | None) -> str:
+    """Empty string = run is fine, otherwise the reason why it must not count as a successful run."""
+    if limit:
+        return ""
+    listed, failed = stats["listed"], stats["failed"]
+    if listed == 0:
+        return "no documents listed (page layout changed, blocked or unreachable?)"
+    if stats.get("collapsed"):
+        return f"listing collapsed to {listed} documents (last good run: {prev_listed}); index not purged"
+    if listed >= MIN_LISTED_FOR_RATIO and failed / listed > MAX_FAILED_RATIO:
+        return f"{failed} of {listed} documents could not be fetched (blocked, robots.txt or layout changed?)"
+    return ""
 
 
 def due(con: sqlite3.Connection, source: str) -> bool:

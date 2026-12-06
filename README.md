@@ -179,7 +179,13 @@ commentaries and, if credentials are set, the VSE documents (PDFs only).
   interval is then 5 days). The very first run starts immediately.
 - **Low load:** one request at a time, 3 s pause plus jitter, conditional requests (ETag /
   Last-Modified) and content hashes (unchanged files are not processed again), robots.txt honoured,
-  abort on HTTP 429 or after 5 consecutive failures. Container limit: 0.5 CPU, 768 MB.
+  abort on HTTP 429 or after 5 consecutive failures (5xx or 403). Container limit: 0.5 CPU, 768 MB.
+- **Alerts:** a run counts as failed when nothing is listed, when the listing collapses below 50 %
+  of the last good run (`CRAWL_MIN_LISTED_RATIO`; the index is then **not** purged) or when more than
+  half of the documents cannot be fetched. The crawler then sends an e-mail (SMTP settings only via
+  `.env.crawler`, see `.env.crawler.example`), repeats it at most every 20 h and sends one mail when the
+  source works again. Without SMTP settings the alert is only logged. Individual defective documents do
+  not trigger an alert.
 - **OCR for scanned PDFs:** the crawler image contains Tesseract (languages
   deu, fra, eng) and recognises PDFs without a text layer locally, page by page (200 dpi, max. 120
   pages and ~25 min per document, about 25-30 s per page at 0.5 CPU). The text starts with a notice

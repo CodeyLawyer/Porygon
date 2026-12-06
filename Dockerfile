@@ -3,7 +3,7 @@ FROM python:3.12-slim AS base
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY server.py store.py crawler.py vse.py ocr.py sites.py smoke_test.py ./
+COPY server.py store.py crawler.py alert.py vse.py ocr.py sites.py smoke_test.py ./
 COPY web ./web
 RUN useradd -r -u 10001 app && mkdir /data && chown app /data
 ENV HOST=0.0.0.0 PORT=8000 PORYGON_DB=/data/porygon.db

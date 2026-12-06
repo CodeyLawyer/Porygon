@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS runs (
     source TEXT NOT NULL, started REAL NOT NULL, finished REAL,
     ok INTEGER, listed INTEGER, fetched INTEGER, unchanged INTEGER, failed INTEGER, note TEXT
 );
+CREATE TABLE IF NOT EXISTS alerts (
+    source TEXT PRIMARY KEY, first_sent REAL, last_sent REAL, note TEXT, resolved INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
