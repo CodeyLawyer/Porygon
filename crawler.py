@@ -531,26 +531,37 @@ def due(con: sqlite3.Connection, source: str) -> bool:
 RETRY_BASE_HOURS = float(os.environ.get("CRAWL_RETRY_HOURS", "24"))
 
 
-def should_run(con: sqlite3.Connection, source: str, now: float | None = None) -> bool:
-    """Weekly schedule, and a backoff after failures (24 h, 48 h, then 96 h) so that a blocked or
-    changed site is not asked every 20 minutes."""
-    now = now or time.time()
+def windows_at(now: float) -> tuple[bool, bool]:
+    """(weekly window open, retry window open) at a point in time."""
     lt = time.localtime(now)
+    in_hour = lt.tm_hour == CRAWL_HOUR
+    return in_hour and (CRAWL_WEEKDAY is None or lt.tm_wday == CRAWL_WEEKDAY), in_hour
+
+
+def should_run(con: sqlite3.Connection, source: str, now: float | None = None,
+               windows: tuple[bool, bool] | None = None) -> bool:
+    """Weekly schedule, and a backoff after failures (24 h, 48 h, then 96 h) so that a blocked or
+    changed site is not asked every 20 minutes.
+
+    `windows` is decided once at the start of a pass of the loop: a long run (ElCom takes hours) must not
+    close the window for the sources that come after it in the same pass."""
+    now = now or time.time()
+    weekly, retry = windows if windows is not None else windows_at(now)
     fails, last_attempt = store.failure_streak(con, source)
     if fails == 0 and store.last_run(con, source) is None:
         return True  # source never ran: start immediately
-    in_hour = lt.tm_hour == CRAWL_HOUR
     if fails:
         wait = RETRY_BASE_HOURS * 3600 * 2 ** (min(fails, 3) - 1)
-        return in_hour and now - last_attempt > wait - 2 * 3600  # 2 h slack: runs end later than they start
-    return due(con, source) and in_hour and (CRAWL_WEEKDAY is None or lt.tm_wday == CRAWL_WEEKDAY)
+        return retry and now - last_attempt > wait - 2 * 3600  # 2 h slack: runs end later than they start
+    return weekly and due(con, source)
 
 
 async def loop(sources: list[str]) -> None:
     con = store.connect_rw()
     while True:
+        windows = windows_at(time.time())  # fixed for the whole pass over all sources
         for s in sources:
-            if should_run(con, s):
+            if should_run(con, s, windows=windows):
                 await run_source(con, s, None)
         await asyncio.sleep(20 * 60)
 
