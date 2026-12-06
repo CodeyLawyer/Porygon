@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
 import random
 import sqlite3
+import sys
 import time
-import urllib.robotparser
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 from urllib.parse import urljoin, urlparse
@@ -31,6 +32,7 @@ import httpx
 
 import alert
 import ocr
+import robots
 import sites
 import server  # listings, URL allowlist and text extraction are shared with the server
 import store
@@ -50,11 +52,16 @@ MIN_LISTED_RATIO = float(os.environ.get("CRAWL_MIN_LISTED_RATIO", "0.5"))
 MAX_FAILED_RATIO = 0.5
 MIN_LISTED_FOR_RATIO = 10  # below this many documents the ratios are not meaningful
 OCR_ENABLED = ocr.available()  # only true in the crawler image (Tesseract installed)
+ROBOTS_AGENT = "porygon-elcom-mcp"  # product token matched against the User-agent lines of robots.txt
 UA = "porygon-elcom-mcp/1.0 (weekly index, low rate; +https://github.com/CodeyLawyer/Porygon)"
 
 
 class Abort(Exception):
     pass
+
+
+class RobotsChanged(Abort):
+    """robots.txt differs from the acknowledged state: no requests until `crawler.py --ack-robots`."""
 
 
 class Blocked(Exception):
@@ -100,13 +107,15 @@ def check_site_url(url: str) -> str:
 
 
 class Polite:
-    """HTTP client wrapper: pause between requests, robots.txt, redirect checks, conditional GET."""
+    """HTTP client wrapper: pause between requests, robots.txt (RFC 9309), redirect checks, conditional GET."""
 
-    def __init__(self, client: httpx.AsyncClient, url_check: Callable[[str], str], honour_robots=True):
+    def __init__(self, client: httpx.AsyncClient, url_check: Callable[[str], str], honour_robots=True,
+                 robots_ack: dict[str, str] | None = None):
         self.client, self.url_check, self.honour_robots = client, url_check, honour_robots
         self._last = 0.0
-        self._robots: dict[str, Optional[urllib.robotparser.RobotFileParser]] = {}
-        self.robots_state: dict[str, str] = {}  # host -> hash of robots.txt (or status:NNN), checked after the run
+        self._robots: dict[str, Optional[robots.Robots]] = {}
+        self.robots_ack = robots_ack  # host -> acknowledged state; None = no gate (tests, tools)
+        self.robots_state: dict[str, str] = {}  # host -> hash of robots.txt (or status:NNN) seen in this run
 
     async def pause(self) -> None:
         wait = self._last + DELAY + random.uniform(0, DELAY / 2) - time.monotonic()
@@ -119,29 +128,33 @@ class Polite:
             return True
         host = urlparse(url).hostname or ""
         if host not in self._robots:
-            rp = urllib.robotparser.RobotFileParser()
+            rp: Optional[robots.Robots]
             try:
                 await self.pause()
                 r = await self.client.get(f"https://{host}/robots.txt")
                 if r.status_code == 200:
-                    rp.parse(r.text.splitlines())
-                    self.robots_state[host] = hashlib.sha256(r.content).hexdigest()
+                    rp = robots.Robots(r.text, ROBOTS_AGENT)
+                    state = hashlib.sha256(r.content).hexdigest()
                 elif r.status_code >= 500:
-                    # RFC 9309: server error = assume everything is disallowed (also records the state)
+                    # RFC 9309: server error = assume everything is disallowed
                     log.warning("%s: robots.txt HTTP %s, treated as disallow-all", host, r.status_code)
-                    rp.parse(["User-agent: *", "Disallow: /"])
-                    self.robots_state[host] = f"status:{r.status_code}"
+                    rp, state = robots.Robots.deny_everything(), f"status:{r.status_code}"
                 else:
-                    rp = None  # no robots.txt (4xx): nothing is restricted
-                    self.robots_state[host] = f"status:{r.status_code}"
+                    rp, state = None, f"status:{r.status_code}"  # no robots.txt (4xx): nothing is restricted
             except httpx.HTTPError as exc:
                 log.warning("%s: robots.txt not reachable (%s), treated as disallow-all", host, type(exc).__name__)
-                rp = urllib.robotparser.RobotFileParser()
-                rp.parse(["User-agent: *", "Disallow: /"])
-                self.robots_state[host] = "unreachable"
+                rp, state = robots.Robots.deny_everything(), "unreachable"
             self._robots[host] = rp
+            if not state.startswith("status:5") and state != "unreachable":  # transient states are not compared
+                self.robots_state[host] = state
+                known = (self.robots_ack or {}).get(host)
+                if self.robots_ack is not None and known is not None and known != state:
+                    raise RobotsChanged(
+                        f"robots.txt of {host} changed since it was acknowledged: no requests until "
+                        "`docker compose exec crawler python crawler.py --ack-robots` (check the new rules first)"
+                    )
         rp = self._robots[host]
-        return rp is None or rp.can_fetch("porygon-elcom-mcp", url)
+        return rp is None or rp.allowed(url)
 
     async def get(self, url: str, etag: str | None, last_modified: str | None, max_bytes: int):
         """Returns (status, body|None, etag, last_modified); 304 -> body None."""
@@ -261,7 +274,9 @@ async def crawl_source(
     stats = {"listed": len(targets), "fetched": 0, "unchanged": 0, "failed": 0}
     now = time.time()
     targets = list(targets[:limit] if limit else targets)
-    queued = {t.id for t in targets}
+    purged = store.purged_ids(con)  # erased on request: never fetch again (see scripts/hide.py)
+    targets = [t for t in targets if t.id not in purged]
+    queued = {t.id for t in targets} | purged
     consecutive = 0
     idx = 0
     while idx < len(targets):
@@ -402,11 +417,11 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
             else:
                 targets = await fach_targets(FACH_SOURCES[source], source)
             async with httpx.AsyncClient(timeout=60, follow_redirects=False, headers={"User-Agent": UA}) as c:
-                polite = Polite(c, server._check_url)
+                polite = Polite(c, server._check_url, robots_ack=store.robots_acked(con))
                 stats = await crawl_source(con, source, targets, polite, limit=limit, prev_listed=prev_listed)
         elif source in sites.SITES:
             async with httpx.AsyncClient(timeout=60, follow_redirects=False, headers={"User-Agent": UA}) as c:
-                polite = Polite(c, check_site_url)
+                polite = Polite(c, check_site_url, robots_ack=store.robots_acked(con))
                 targets = await site_targets(sites.SITES[source], polite)
                 log.info("%s: %d targets selected", source, len(targets))
                 stats = await crawl_source(con, source, targets, polite, limit=limit, prev_listed=prev_listed)
@@ -420,7 +435,7 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
                 timeout=60, follow_redirects=True, headers={"User-Agent": UA}
             ) as c:
                 await vse.login(c, user, pw)
-                polite = Polite(c, vse.check_vse_url, honour_robots=True)
+                polite = Polite(c, vse.check_vse_url, honour_robots=True, robots_ack=store.robots_acked(con))
                 items = await vse.list_documents(c, polite.pause, limit=limit)
                 if not items:
                     raise RuntimeError("VSE listing is empty (login not effective or page layout changed)")
@@ -469,24 +484,40 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
 
 
 def check_robots(con: sqlite3.Connection, polite: Polite) -> None:
-    """A changed robots.txt is reported once (information mail); the new state is stored."""
+    """A host seen for the first time is acknowledged automatically; a changed robots.txt has already stopped
+    the run (RobotsChanged) and stays unacknowledged until `--ack-robots`."""
+    known = store.robots_acked(con)
     for host, state in polite.robots_state.items():
-        row = con.execute("SELECT hash FROM robots WHERE host=?", (host,)).fetchone()
-        if row is not None and row["hash"] == state:
-            continue
-        con.execute(
-            "INSERT INTO robots(host, hash, changed) VALUES (?,?,?) "
-            "ON CONFLICT(host) DO UPDATE SET hash=excluded.hash, changed=excluded.changed",
-            (host, state, time.time()),
-        )
-        if row is not None:  # first sighting of a host is only stored
-            log.warning("robots.txt of %s changed", host)
-            alert.notify(
-                f"robots.txt changed on {host}",
-                f"The robots.txt of {host} changed since the last run (state: {state[:12]}).\n"
-                "Check whether the crawler may still fetch the documents of this host (see the log).",
-            )
+        if host not in known:
+            con.execute("INSERT INTO robots(host, hash, changed) VALUES (?,?,?)", (host, state, time.time()))
     con.commit()
+
+
+async def ack_robots() -> int:
+    """`--ack-robots`: fetch robots.txt of every known host, store the current state and say what changed.
+    Only robots.txt is requested, nothing else. Read the new rules first (the crawler honours them)."""
+    con = store.connect_rw()
+    hosts = sorted(store.robots_acked(con))
+    if not hosts:
+        print("no hosts known yet (the first crawl acknowledges each host automatically)")
+        return 0
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False, headers={"User-Agent": UA}) as c:
+        for host in hosts:
+            try:
+                r = await c.get(f"https://{host}/robots.txt")
+            except httpx.HTTPError as exc:
+                print(f"{host}: not reachable ({type(exc).__name__}), nothing stored")
+                continue
+            state = hashlib.sha256(r.content).hexdigest() if r.status_code == 200 else f"status:{r.status_code}"
+            if r.status_code >= 500:
+                print(f"{host}: HTTP {r.status_code}, nothing stored")
+                continue
+            old = store.robots_acked(con).get(host)
+            con.execute("UPDATE robots SET hash=?, changed=? WHERE host=?", (state, time.time(), host))
+            con.commit()
+            print(f"{host}: {'unchanged' if old == state else 'CHANGED, now acknowledged'}"
+                  + (f"\n--- current robots.txt ---\n{r.text[:3000]}\n---" if old != state and r.status_code == 200 else ""))
+    return 0
 
 
 def degraded_check(con: sqlite3.Connection, source: str, stats: dict) -> None:
@@ -556,13 +587,46 @@ def should_run(con: sqlite3.Connection, source: str, now: float | None = None,
     return weekly and due(con, source)
 
 
+class LockBusy(Exception):
+    """Another crawler process is running on this database."""
+
+
+@contextlib.contextmanager
+def crawl_lock(path: str | None = None):
+    """Exclusive, non-blocking lock around a crawl (also between containers that share the data volume),
+    so that a manual run and the loop, or two loops, never write at the same time."""
+    path = path or os.path.join(os.path.dirname(os.path.abspath(store.DB_PATH)), "crawler.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, "a+")
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise LockBusy(path) from None
+        yield
+    finally:
+        f.close()  # closing the file releases the lock
+
+
 async def loop(sources: list[str]) -> None:
     con = store.connect_rw()
     while True:
         windows = windows_at(time.time())  # fixed for the whole pass over all sources
         for s in sources:
             if should_run(con, s, windows=windows):
-                await run_source(con, s, None)
+                try:
+                    with crawl_lock():
+                        await run_source(con, s, None)
+                except LockBusy:
+                    log.warning("another crawler is running (lock), pass skipped; next try in 20 minutes")
+                    break
         await asyncio.sleep(20 * 60)
 
 
@@ -574,14 +638,25 @@ def main() -> None:
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--sources", default=os.environ.get("CRAWL_SOURCES", "elcom,baurecht,esti,bfe,swissgrid,pronovo,edoeb,bacs,bakom,endk,energieschweiz,vse"))
     ap.add_argument("--limit", type=int, default=None, help="only the first N documents per source (test)")
+    ap.add_argument("--ack-robots", action="store_true", help="acknowledge the current robots.txt of all known hosts")
+    ap.add_argument("--test-mail", action="store_true", help="send a test alert mail and exit")
     a = ap.parse_args()
     sources = [s.strip() for s in a.sources.split(",") if s.strip()]
+    if a.test_mail:
+        raise SystemExit(alert.send_test_mail())
+    if a.ack_robots:
+        raise SystemExit(asyncio.run(ack_robots()))
     if a.loop:
         asyncio.run(loop(sources))
     else:
         con = store.connect_rw()
-        for s in sources:
-            asyncio.run(run_source(con, s, a.limit))
+        try:
+            with crawl_lock():
+                for s in sources:
+                    asyncio.run(run_source(con, s, a.limit))
+        except LockBusy:
+            print("another crawler is running on this database (lock); try again later", file=sys.stderr)
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

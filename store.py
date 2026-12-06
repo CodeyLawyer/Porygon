@@ -54,6 +54,10 @@ CREATE TABLE IF NOT EXISTS doc_failures (
 );
 -- hash of robots.txt per host, to notice changes
 CREATE TABLE IF NOT EXISTS robots (host TEXT PRIMARY KEY, hash TEXT NOT NULL, changed REAL NOT NULL);
+-- hidden documents: stay in the index (and are crawled), but never appear in tool answers
+CREATE TABLE IF NOT EXISTS hidden (id TEXT PRIMARY KEY, reason TEXT, at REAL NOT NULL);
+-- erased documents: tombstone so that the crawler does not fetch them again (no text is kept)
+CREATE TABLE IF NOT EXISTS purged (id TEXT PRIMARY KEY, at REAL NOT NULL);
 """
 
 TEST_RUN_NOTE = "test run (--limit)"
@@ -95,6 +99,13 @@ class Hit:
     snippet: str
 
 
+def not_hidden(con: sqlite3.Connection, alias: str = "d") -> str:
+    """SQL condition that excludes hidden documents; empty if the table does not exist yet
+    (database written by an older crawler version)."""
+    ok = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hidden'").fetchone()
+    return f" AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.id = {alias}.id)" if ok else ""
+
+
 def fts_query(q: str) -> str:
     """Turn free text into a safe FTS5 query: every word as prefix term, AND-combined."""
     words = re.findall(r"\w+", q, re.UNICODE)
@@ -116,7 +127,7 @@ def search(
         "SELECT d.id, d.source, d.category, d.title, d.url, d.date, "
         "snippet(docs_fts, 2, '[', ']', ' ... ', 24) AS snip "
         "FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid "
-        f"WHERE docs_fts MATCH ? AND d.source IN ({marks}) "
+        f"WHERE docs_fts MATCH ? AND d.source IN ({marks}){not_hidden(con, 'd')} "
     )
     args: list = [fq, *src]
     if category:
@@ -149,7 +160,7 @@ def recent(
     }
     sql = (
         "SELECT id, source, category, title, url, date, first_seen, fetched_at FROM docs "
-        f"WHERE source IN ({marks}) AND fetched_at >= ? "
+        f"WHERE source IN ({marks}) AND fetched_at >= ?{not_hidden(con, 'docs')} "
     )
     args: list = [*src, since]
     if category:
@@ -173,6 +184,61 @@ def last_run(con: sqlite3.Connection, source: str) -> Optional[sqlite3.Row]:
     return con.execute(
         "SELECT * FROM runs WHERE source=? AND ok=1 ORDER BY finished DESC LIMIT 1", (source,)
     ).fetchone()
+
+
+def robots_acked(con: sqlite3.Connection) -> dict[str, str]:
+    """host -> acknowledged robots.txt state (hash or status:4xx)."""
+    return {r[0]: r[1] for r in con.execute(
+        "SELECT host, hash FROM robots WHERE hash NOT LIKE 'status:5%' AND hash<>'unreachable'")}
+
+
+def purged_ids(con: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in con.execute("SELECT id FROM purged")}
+
+
+def hide(con: sqlite3.Connection, ids: list[str], reason: str = "") -> int:
+    """Hide documents by id (only ids that exist). Returns how many were hidden."""
+    n = 0
+    for i in ids:
+        if con.execute("SELECT 1 FROM docs WHERE id=?", (i,)).fetchone():
+            con.execute("INSERT OR REPLACE INTO hidden(id, reason, at) VALUES (?,?,?)", (i, reason[:200], time.time()))
+            n += 1
+    con.commit()
+    return n
+
+
+def unhide(con: sqlite3.Connection, ids: list[str]) -> int:
+    n = sum(con.execute("DELETE FROM hidden WHERE id=?", (i,)).rowcount for i in ids)
+    con.commit()
+    return n
+
+
+def source_ids(con: sqlite3.Connection, source: str) -> list[str]:
+    return [r[0] for r in con.execute("SELECT id FROM docs WHERE source=?", (source,))]
+
+
+def vacuum(con: sqlite3.Connection) -> None:
+    """Final step of an erasure: merge the full-text index (otherwise the words stay in its segments),
+    rewrite the file and truncate the WAL (freed pages are overwritten)."""
+    con.commit()
+    con.execute("INSERT INTO docs_fts(docs_fts) VALUES('optimize')")
+    con.commit()
+    con.execute("VACUUM")
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def purge(con: sqlite3.Connection, ids: list[str]) -> int:
+    """Erase documents from the index (text, full-text entries, failure records) and leave a tombstone so
+    that the crawler does not fetch them again. Older backups still contain the text."""
+    n, now = 0, time.time()
+    for i in ids:
+        n += con.execute("DELETE FROM docs WHERE id=?", (i,)).rowcount  # trigger removes the FTS entry
+        con.execute("DELETE FROM hidden WHERE id=?", (i,))
+        con.execute("DELETE FROM doc_failures WHERE id=?", (i,))
+        con.execute("INSERT OR REPLACE INTO purged(id, at) VALUES (?,?)", (i, now))
+    con.commit()
+    vacuum(con)
+    return n
 
 
 def failure_streak(con: sqlite3.Connection, source: str) -> tuple[int, float]:

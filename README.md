@@ -159,12 +159,17 @@ Options (clarify with your IT / information security first):
 Settings for any option:
 - `ALLOWED_HOSTS` = public hostname (e.g. `mcp.example.org`); `HOST=0.0.0.0` inside the container (already set in the Dockerfile).
 - `PUBLIC_URL` = `https://<hostname>/mcp`, shown on the instruction page.
-- **Rate limit** (built in, per client address): `RATE_LIMIT_PER_MIN` (default 300) and, after
-  `AUTH_FAIL_LIMIT` wrong keys (default 10) within `AUTH_FAIL_WINDOW` seconds (default 600), a block
-  with HTTP 429 until the window has passed. The client address is the last `X-Forwarded-For` entry
-  set by your proxy; set `TRUST_PROXY=false` if the server is reachable directly. Counters live in
-  memory (one process), so a restart resets them. Keep the proxy-level limits too.
-- Use a long random `MCP_API_KEY`, rotate it regularly and whenever it leaks (update Copilot Studio too).
+- **API keys:** one key per person, stored on the server only as SHA-256 hashes (`scripts/keys.py`,
+  `deploy/DEPLOY.md`, "API keys"). Creating or revoking a key needs no restart. The single `MCP_API_KEY`
+  of `.env` still works as user `legacy`, so you can move over step by step. Rotate a key whenever it
+  leaks; one person's leak no longer forces everyone to change.
+- **Access control and rate limit** (built in): deny by default, only `/`, `/health` and `/status` are public.
+  After a valid key each person has an own limit (`RATE_LIMIT_PER_MIN`, default 300, HTTP 429 with
+  `Retry-After`). Failed key attempts are counted overall (`FAILED_AUTH_PER_MINUTE`, default 60) and never
+  lock out valid keys. The public pages are limited per client address (`PUBLIC_RATE_LIMIT_PER_MIN`).
+  The client address is the last `X-Forwarded-For` entry set by your proxy; set `TRUST_PROXY=false` if the
+  server is reachable directly. Counters live in memory (one process). Keep the proxy-level limits too
+  (`deploy/porygon.caddy`). The call log has person, tool name and key id, never the arguments.
 - Run a single replica or several; they share nothing, caches just warm up per instance.
 
 ## 7. Weekly crawler and full-text index
@@ -196,6 +201,13 @@ commentaries and, if credentials are set, the VSE documents (PDFs only).
 - **Status endpoint for monitoring:** `GET /status` (no key, rate limited, no details): `200 ok`,
   `200 degraded`, `503 stale` (no successful crawl for `STATUS_STALE_DAYS`, default 9), `503 failed`
   (a source has an open alert) or `503 nodata`. `/health` stays a pure liveness check.
+- **robots.txt:** parsed according to RFC 9309 (own matcher with `*` and `$`). A host seen for the first time is
+  accepted; if its robots.txt **changes**, the run is stopped (alert) until you have read the new rules and run
+  `docker compose exec crawler python crawler.py --ack-robots`.
+- **No double start:** a lock on the data volume stops a second crawl (also a manual run while the loop is
+  crawling).
+- **Test the alert mail:** `docker compose exec crawler python crawler.py --test-mail`.
+- **Hide or erase single documents** (on request): `scripts/hide.py`, see `deploy/DEPLOY.md`, "Hide and erase".
 - **OCR for scanned PDFs:** the crawler image contains Tesseract (languages
   deu, fra, eng) and recognises PDFs without a text layer locally, page by page (200 dpi, max. 120
   pages and ~25 min per document, about 25-30 s per page at 0.5 CPU). The text starts with a notice
@@ -268,6 +280,12 @@ or the tool returns `No documents found`. Plan for this:
 - PDF size is capped at 25 MB. Results from this server are extracts of public documents;
   verify them against the original PDF before relying on them (legal and regulatory topics
   should be checked by the responsible department).
+
+## Operations
+
+Deploy, rollback, backup, alert runbook, disk budget and schedule are in [deploy/DEPLOY.md](deploy/DEPLOY.md).
+Open points are listed in [docs/open-points.md](docs/open-points.md), the release checklist in
+[docs/legal-gate.md](docs/legal-gate.md). Tests: `pip install -r requirements-dev.txt && pytest`.
 
 ## Troubleshooting
 

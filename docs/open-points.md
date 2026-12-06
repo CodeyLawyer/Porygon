@@ -1,0 +1,26 @@
+# Open points
+
+Status of the last work on operations and quality. Deliberately not done, or to be watched.
+
+## Functional
+- **Default crawl sources with reuse restrictions** (see `SOURCES.md`): enable only after the rights check in
+  `docs/legal-gate.md`.
+- **Sources removed from the site** are only deleted from the index when a complete listing no longer contains
+  them. There is no per-source switch in the crawler (`hide-source` hides what is stored now).
+- **Block-page detection** (`crawler.BLOCK_MARKERS`) is a heuristic on short HTML answers: a block page with
+  other wording is not recognised, a short legitimate page containing a marker word would be treated as a block.
+  The failure ratio is the second line of defence.
+- **Thresholds are assumptions**, to be tuned in operation: 50 % listing collapse, 50 % failed documents,
+  9 days for `stale`, 3 runs for `degraded`, 20 h alert repeat, retry 24/48/96 h.
+
+## Operations
+- **Dependencies and base image are not pinned** (`requirements*.txt`, `python:3.12-slim`); Dependabot proposes
+  updates monthly.
+- **The edge proxy's `rate_limit` zones and `request_body` limit** are in `deploy/porygon.caddy` as a template;
+  activating them on the shared proxy is done by the operator of the proxy.
+- **A dead crawler container sends no mail**; only the external probe on `/status` notices it.
+- **An alert mail that could not be sent is only logged** (SMTP errors); the state in `/status` stays correct.
+- **Schema version** is not checked by the server when reading (a newer server against an older index).
+- **Restore** has to be tried once on the real host (`deploy/DEPLOY.md`).
+- **Personal keys** need a one-time change of the client connections (e.g. Copilot Studio) when moving away from
+  the single shared key.

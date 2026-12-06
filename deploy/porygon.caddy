@@ -17,8 +17,34 @@ mcp.example.org {
 
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
+	# The MCP body is small JSON; a key holder must not be able to push megabytes at a 256m process.
+	request_body {
+		max_size 1MB
+	}
+
+	# Per-IP and global limits are the proxy's job (the app limits per person and counts failed logins).
+	# Needs a Caddy build with the rate_limit module. Zone names are global to the Caddy instance, hence the
+	# `porygon_` prefix. The numbers are starting values, to be tuned against the access log.
+	# rate_limit {
+	#	zone porygon_requests {
+	#		key    {remote_host}
+	#		events 120
+	#		window 1m
+	#	}
+	#	zone porygon_global {
+	#		key    static
+	#		events 1200
+	#		window 1m
+	#	}
+	# }
+
 	# Service alias on the shared proxy network (see docker-compose.yml).
-	reverse_proxy porygon:8000
+	reverse_proxy porygon:8000 {
+		transport http {
+			dial_timeout            5s
+			response_header_timeout 60s
+		}
+	}
 
 	log {
 		output file /var/log/caddy/porygon.access.log {

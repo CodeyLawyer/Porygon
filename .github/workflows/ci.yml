@@ -11,19 +11,24 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 = Dockerfile (production); 3.14 = development interpreter
+        python-version: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: requirements*.txt
       - name: Install dependencies
-        run: pip install -r requirements.txt -r requirements-ocr.txt
+        run: pip install -r requirements.txt -r requirements-ocr.txt -r requirements-dev.txt
       - name: Syntax check
-        run: python -m compileall -q server.py store.py crawler.py vse.py ocr.py sites.py smoke_test.py
-      - name: Import check (server starts with a dummy key, no network)
-        run: python -c "import server, crawler, store, sites, vse, ocr; print('imports ok')"
+        run: python -m compileall -q *.py scripts tests
+      - name: Tests
+        run: pytest -q
         env:
           MCP_API_KEY: ci-dummy-key-not-a-secret
       - name: No secrets committed
@@ -34,9 +39,17 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    needs: checks
     steps:
       - uses: actions/checkout@v4
       - name: Build server image
-        run: docker build --target server -t porygon:ci .
+        run: docker build --target server -t porygon:latest .
       - name: Build crawler image
-        run: docker build --target crawler -t porygon-crawler:ci .
+        run: docker build --target crawler -t porygon-crawler:latest .
+      - name: Save the images for deploy/deploy.sh (IMAGE_SOURCE=load)
+        run: docker save porygon:latest porygon-crawler:latest | gzip > porygon-images.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: porygon-images
+          path: porygon-images.tar.gz
+          retention-days: 7

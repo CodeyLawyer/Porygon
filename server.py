@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import hmac
 import io
+import json
 import logging
 import os
 import re
@@ -35,6 +36,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pypdf import PdfReader
 
+import auth
 import store
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -148,10 +150,13 @@ USER_AGENT = "porygon-elcom-mcp/1.0 (+https://github.com/CodeyLawyer/Porygon)"
 API_KEY = os.environ.get("MCP_API_KEY", "").strip()
 # Public URL of the MCP endpoint, shown on the instruction page, e.g. https://mcp.example.org/mcp
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://YOUR-SERVER/mcp").strip()
-# Rate limits per client (see ApiKeyMiddleware)
+# Rate limits (see ApiKeyMiddleware): per person after a successful check, per client for the public pages,
+# and a global counter of failed attempts
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "300"))
-AUTH_FAIL_LIMIT = int(os.environ.get("AUTH_FAIL_LIMIT", "10"))
-AUTH_FAIL_WINDOW = int(os.environ.get("AUTH_FAIL_WINDOW", "600"))
+PUBLIC_RATE_LIMIT_PER_MIN = int(os.environ.get("PUBLIC_RATE_LIMIT_PER_MIN", "60"))
+FAILED_AUTH_PER_MINUTE = int(os.environ.get("FAILED_AUTH_PER_MINUTE", "60"))
+KEYS_FILE = os.environ.get("KEYS_FILE", "/keys/keys.json")
+MAX_BODY_BYTES = 1024 * 1024  # an MCP request is small JSON
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "true").lower() in {"1", "true", "yes"}
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
@@ -1312,7 +1317,8 @@ async def quellen_uebersicht() -> str:
     if con is None:
         return "The full-text index does not exist yet (weekly crawler has not run)."
     try:
-        counts = {r[0]: r[1] for r in con.execute("SELECT source, COUNT(*) FROM docs GROUP BY source")}
+        counts = {r[0]: r[1] for r in con.execute(
+            f"SELECT source, COUNT(*) FROM docs d WHERE 1=1{store.not_hidden(con, 'd')} GROUP BY source")}
         runs = {s: store.last_run(con, s) for s in SOURCE_INFO}
     finally:
         con.close()
@@ -1348,12 +1354,14 @@ async def get_indexed_document(
     try:
         try:
             row = con.execute(
-                "SELECT source, category, title, url, date, text, fetched_at, ocr FROM docs WHERE id=?",
+                "SELECT source, category, title, url, date, text, fetched_at, ocr FROM docs d WHERE id=?"
+                + store.not_hidden(con, "d"),
                 (id.strip(),),
             ).fetchone()
         except sqlite3.OperationalError:  # index from before the OCR column existed
             row = con.execute(
-                "SELECT source, category, title, url, date, text, fetched_at, 0 AS ocr FROM docs WHERE id=?",
+                "SELECT source, category, title, url, date, text, fetched_at, 0 AS ocr FROM docs d WHERE id=?"
+                + store.not_hidden(con, "d"),
                 (id.strip(),),
             ).fetchone()
     finally:
@@ -1411,50 +1419,132 @@ def client_ip(scope) -> str:
     return (scope.get("client") or ("unknown", 0))[0]
 
 
-class ApiKeyMiddleware:
-    """Pure ASGI middleware: everything except /health, / and /status needs the API key.
+PUBLIC_PATHS = frozenset({"/", "/health", "/status"})  # everything else needs a key (deny by default)
+calls_log = logging.getLogger("porygon.calls")
 
-    Rate limits per client: RATE_LIMIT_PER_MIN requests per minute, and after AUTH_FAIL_LIMIT wrong
-    keys within AUTH_FAIL_WINDOW seconds the client is blocked until the window has passed (HTTP 429).
+
+class FailureWindow:
+    """Global counter of failed authentications per minute. It never locks out valid keys: when the limit is
+    exceeded only the failed requests are answered with 429 instead of 401 (cosmetic, it saves work)."""
+
+    def __init__(self, limit: int, window: float = 60.0):
+        self.limit, self.window, self.times = limit, window, deque()
+
+    def record(self) -> None:
+        now = time.monotonic()
+        self.times.append(now)
+        while self.times and self.times[0] <= now - self.window:
+            self.times.popleft()
+
+    def tripped(self) -> bool:
+        now = time.monotonic()
+        while self.times and self.times[0] <= now - self.window:
+            self.times.popleft()
+        return len(self.times) >= self.limit
+
+
+async def _read_body(receive, limit: int):
+    """Read the whole request body (small JSON); returns (body, replay_receive) or (None, None) if too large."""
+    body, more = b"", True
+    while more:
+        msg = await receive()
+        if msg["type"] != "http.request":
+            return b"", receive
+        body += msg.get("body", b"")
+        more = msg.get("more_body", False)
+        if len(body) > limit:
+            return None, None
+    sent = False
+
+    async def replay():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return body, replay
+
+
+def log_tool_calls(rec: auth.KeyRecord, body: bytes) -> None:
+    """One log line per tool call: person, tool name, key id. Never the arguments."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return
+    for msg in data if isinstance(data, list) else [data]:
+        if isinstance(msg, dict) and msg.get("method") == "tools/call":
+            name = (msg.get("params") or {}).get("name", "?")
+            calls_log.info("call user=%s key_id=%s tool=%s", auth.clean(rec.user), auth.clean(rec.key_id), auth.clean(name))
+
+
+class ApiKeyMiddleware:
+    """Pure ASGI middleware, deny by default: only PUBLIC_PATHS skip authentication.
+
+    Keys are checked against the hashes in the key file (and the optional MCP_API_KEY). After a successful
+    check each person has an own rate limit (RATE_LIMIT_PER_MIN, HTTP 429 + Retry-After). Failed attempts are
+    counted globally (FAILED_AUTH_PER_MINUTE) and never lock out valid keys. The public pages are limited per
+    client address. The call log has person, tool and key id only (no arguments).
     """
 
-    def __init__(self, app, key: str):
+    def __init__(self, app, keystore: auth.KeyStore):
         self.app = app
-        self.key = key.encode()
-        self.requests = RateLimiter(RATE_LIMIT_PER_MIN, 60)
-        self.failures = RateLimiter(AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW)
+        self.keystore = keystore
+        self.users = RateLimiter(RATE_LIMIT_PER_MIN, 60)
+        self.public = RateLimiter(PUBLIC_RATE_LIMIT_PER_MIN, 60)
+        self.failures = FailureWindow(FAILED_AUTH_PER_MINUTE)
+
+    @staticmethod
+    async def _too_many(scope, receive, send, wait: float):
+        resp = JSONResponse({"error": "Too many requests"}, status_code=429, headers={"Retry-After": str(int(wait) + 1)})
+        await resp(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["path"] != "/health":
+        if scope["type"] != "http" or scope["path"] == "/health":
+            return await self.app(scope, receive, send)
+        if scope["path"] in PUBLIC_PATHS:
             who = client_ip(scope)
-            wait = max(self.requests.blocked(who), self.failures.blocked(who))
+            wait = self.public.blocked(who)
             if wait:
-                resp = JSONResponse(
-                    {"error": "Too many requests"}, status_code=429,
-                    headers={"Retry-After": str(int(wait) + 1)},
-                )
-                return await resp(scope, receive, send)
-            self.requests.hit(who)
-            if scope["path"] not in ("/", "/status"):  # landing page and status need no key (rate limited)
-                headers = dict(scope["headers"])
-                supplied = headers.get(b"x-api-key", b"")
-                auth = headers.get(b"authorization", b"")
-                if not supplied and auth[:7].lower() == b"bearer ":
-                    supplied = auth[7:].strip()
-                if not hmac.compare_digest(supplied, self.key):
-                    self.failures.hit(who)
-                    resp = JSONResponse({"error": "Unauthorized"}, status_code=401)
-                    return await resp(scope, receive, send)
+                return await self._too_many(scope, receive, send, wait)
+            self.public.hit(who)
+            return await self.app(scope, receive, send)
+
+        headers = dict(scope["headers"])
+        supplied = headers.get(b"x-api-key", b"").decode("utf-8", "replace")
+        authz = headers.get(b"authorization", b"")
+        if not supplied and authz[:7].lower() == b"bearer ":
+            supplied = authz[7:].strip().decode("utf-8", "replace")
+        rec = self.keystore.lookup(supplied)
+        if rec is None:
+            self.failures.record()
+            if self.failures.tripped():
+                return await self._too_many(scope, receive, send, 60)
+            return await JSONResponse({"error": "Unauthorized"}, status_code=401)(scope, receive, send)
+        wait = self.users.blocked(rec.user)
+        if wait:
+            return await self._too_many(scope, receive, send, wait)
+        self.users.hit(rec.user)
+        if scope.get("method") == "POST":
+            body, replay = await _read_body(receive, MAX_BODY_BYTES)
+            if body is None:
+                return await JSONResponse({"error": "Request too large"}, status_code=413)(scope, receive, send)
+            log_tool_calls(rec, body)
+            receive = replay
         await self.app(scope, receive, send)
 
 
 def build_app():
-    if not API_KEY:
+    try:
+        keystore = auth.KeyStore(KEYS_FILE, legacy_key=API_KEY)
+    except auth.KeyStoreError as exc:
+        raise SystemExit(f"{exc}")
+    if not keystore.has_keys():
         raise SystemExit(
-            "MCP_API_KEY is not set. Copy .env.example to .env, set a key and load it "
-            "(VS Code launch config or export the variables)."
+            f"No API key: create keys with scripts/keys.py (file {KEYS_FILE}) or set MCP_API_KEY in .env "
+            "(see .env.example; VS Code launch config or export the variables)."
         )
-    return ApiKeyMiddleware(mcp.streamable_http_app(), API_KEY)
+    return ApiKeyMiddleware(mcp.streamable_http_app(), keystore)
 
 
 if __name__ == "__main__":

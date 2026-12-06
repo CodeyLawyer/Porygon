@@ -3,6 +3,7 @@
 # `docker network create edge`): no published ports, memory/CPU limits, log rotation, hardened
 # container, health endpoint, secrets in env files (chmod 600).
 #
+#   deploy/deploy.sh                                   # normal way (rollback, health wait)
 #   docker compose up -d --build
 #   docker compose run --rm crawler python crawler.py --once --sources baurecht   # manual run
 #   docker compose exec -e MCP_URL=http://127.0.0.1:8000/mcp porygon python smoke_test.py
@@ -11,7 +12,7 @@ name: porygon
 x-hardening: &hardening
   restart: unless-stopped
   read_only: true
-  tmpfs: [/tmp]
+  tmpfs: ["/tmp:noexec,nosuid,size=64m"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   logging:
@@ -28,6 +29,10 @@ services:
     cpus: 0.5
     volumes:
       - porygon-data:/data       # read-write mount is needed even for read-only SQLite (WAL)
+      # API key file (hashes only), read-only, server only; create with scripts/keys.py (deploy/DEPLOY.md).
+      # Host: /opt/porygon/keys, owner 10001, mode 700, keys.json mode 600. Without the file the single
+      # MCP_API_KEY of .env keeps working.
+      - ./keys:/keys:ro
     networks:
       default: {}
       edge:
