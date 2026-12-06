@@ -57,6 +57,24 @@ class Abort(Exception):
     pass
 
 
+class Blocked(Exception):
+    """HTTP 200, but the body is a captcha / block page instead of the expected content."""
+
+
+# heuristic: short HTML answers that contain one of these phrases are block pages, not documents
+BLOCK_MARKERS = (
+    "captcha", "access denied", "request blocked", "are you a robot", "unusual traffic",
+    "attention required! | cloudflare", "just a moment...", "checking your browser",
+)
+
+
+def blocked_page(body: bytes) -> bool:
+    if not body or body[:5] == b"%PDF-" or len(body) > 30000:
+        return False
+    low = body.decode("utf-8", "replace").lower()
+    return any(m in low for m in BLOCK_MARKERS)
+
+
 @dataclass
 class Target:
     id: str
@@ -88,6 +106,7 @@ class Polite:
         self.client, self.url_check, self.honour_robots = client, url_check, honour_robots
         self._last = 0.0
         self._robots: dict[str, Optional[urllib.robotparser.RobotFileParser]] = {}
+        self.robots_state: dict[str, str] = {}  # host -> hash of robots.txt (or status:NNN), checked after the run
 
     async def pause(self) -> None:
         wait = self._last + DELAY + random.uniform(0, DELAY / 2) - time.monotonic()
@@ -106,10 +125,20 @@ class Polite:
                 r = await self.client.get(f"https://{host}/robots.txt")
                 if r.status_code == 200:
                     rp.parse(r.text.splitlines())
+                    self.robots_state[host] = hashlib.sha256(r.content).hexdigest()
+                elif r.status_code >= 500:
+                    # RFC 9309: server error = assume everything is disallowed (also records the state)
+                    log.warning("%s: robots.txt HTTP %s, treated as disallow-all", host, r.status_code)
+                    rp.parse(["User-agent: *", "Disallow: /"])
+                    self.robots_state[host] = f"status:{r.status_code}"
                 else:
-                    rp = None  # no robots.txt: nothing is restricted
-            except httpx.HTTPError:
-                rp = None
+                    rp = None  # no robots.txt (4xx): nothing is restricted
+                    self.robots_state[host] = f"status:{r.status_code}"
+            except httpx.HTTPError as exc:
+                log.warning("%s: robots.txt not reachable (%s), treated as disallow-all", host, type(exc).__name__)
+                rp = urllib.robotparser.RobotFileParser()
+                rp.parse(["User-agent: *", "Disallow: /"])
+                self.robots_state[host] = "unreachable"
             self._robots[host] = rp
         rp = self._robots[host]
         return rp is None or rp.can_fetch("porygon-elcom-mcp", url)
@@ -190,6 +219,8 @@ async def site_targets(site: sites.Site, polite: "Polite") -> list[Target]:
             if not await polite.allowed(url):
                 continue
             _, body, _, _ = await polite.get(url, None, None, 20 * 1024 * 1024)
+            if blocked_page(body):
+                raise Blocked(f"block or captcha page instead of the sitemap of {site.key}")
             xml = body.decode("utf-8", "replace")
             queue += sites.sitemap_children(xml)
             for page in sites.select_pages(site, xml):
@@ -200,6 +231,8 @@ async def site_targets(site: sites.Site, polite: "Polite") -> list[Target]:
         if not await polite.allowed(page_url):
             continue
         _, body, _, _ = await polite.get(page_url, None, None, 20 * 1024 * 1024)
+        if blocked_page(body):
+            raise Blocked(f"block or captcha page instead of the document list of {site.key}")
         for title, url in sites.pdf_links(body.decode("utf-8", "replace"), page_url):
             try:
                 check_site_url(url)
@@ -241,6 +274,7 @@ async def crawl_source(
             if not await http.allowed(t.url):
                 log.warning("robots.txt disallows %s, skipped", t.url)
                 stats["failed"] += 1
+                store.record_doc_failure(con, t.id, source, t.url, "robots.txt", now)
                 continue
             # an empty (scanned) document is fetched again once so that OCR can be tried
             use_cond = row is not None and bool(row["content_hash"]) and not t.page and (
@@ -249,6 +283,8 @@ async def crawl_source(
             status, body, etag, lm = await http.get(
                 t.url, row["etag"] if use_cond else None, row["last_modified"] if use_cond else None, max_bytes
             )
+            if body is not None and blocked_page(body):
+                raise Blocked("block or captcha page instead of the document")
             consecutive = 0
             if body is not None and t.follow_pdfs:
                 html_text = body.decode("utf-8", "replace")
@@ -306,18 +342,27 @@ async def crawl_source(
             con.execute("UPDATE docs SET seen_at=? WHERE id=?", (now, t.id))  # keep, do not purge
             # 4xx on a single file (moved, removed) is not a server problem; 5xx counts as failure streak
             stats["failed"] += 1
+            store.record_doc_failure(con, t.id, source, t.url, f"HTTP {exc.response.status_code}", now)
             log.warning("%s: HTTP %s", t.url, exc.response.status_code)
             if exc.response.status_code >= 500 or exc.response.status_code == 403:
                 consecutive += 1  # 403 in a row looks like a block, not like a removed file
+        except Blocked as exc:
+            con.execute("UPDATE docs SET seen_at=? WHERE id=?", (now, t.id))
+            stats["failed"] += 1
+            store.record_doc_failure(con, t.id, source, t.url, "block page", now)
+            log.warning("%s: %s", t.url, exc)
+            consecutive += 1  # several block pages in a row: stop, do not hammer the site
         except (httpx.HTTPError, ValueError, RuntimeError) as exc:
             con.execute("UPDATE docs SET seen_at=? WHERE id=?", (now, t.id))
             stats["failed"] += 1
+            store.record_doc_failure(con, t.id, source, t.url, type(exc).__name__, now)
             log.warning("%s: %s", t.url, exc)
             if isinstance(exc, httpx.HTTPError):
                 consecutive += 1
         except Exception as exc:  # noqa: BLE001  e.g. a broken PDF: skip, keep the old text
             con.execute("UPDATE docs SET seen_at=? WHERE id=?", (now, t.id))
             stats["failed"] += 1
+            store.record_doc_failure(con, t.id, source, t.url, "unreadable", now)
             log.warning("%s: unreadable (%s)", t.url, exc)
         if consecutive >= MAX_CONSECUTIVE_FAILURES:
             raise Abort(f"{MAX_CONSECUTIVE_FAILURES} consecutive failures, stopping this run")
@@ -335,6 +380,9 @@ async def crawl_source(
         if gone:
             log.info("%s: removed %d documents no longer listed", source, gone)
         con.commit()
+    if not limit:
+        store.clear_healed_failures(con, source, now)  # documents that did not fail again are healed or gone
+        con.commit()
     return stats
 
 
@@ -344,6 +392,7 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
     note, ok, stats = "", 0, {"listed": 0, "fetched": 0, "unchanged": 0, "failed": 0}
     prev = store.last_run(con, source)
     prev_listed = prev["listed"] if prev else None
+    polite: Polite | None = None  # kept for the robots.txt check after the run
     try:
         if source in ("elcom", "baurecht") or source in FACH_SOURCES:
             if source == "elcom":
@@ -353,8 +402,8 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
             else:
                 targets = await fach_targets(FACH_SOURCES[source], source)
             async with httpx.AsyncClient(timeout=60, follow_redirects=False, headers={"User-Agent": UA}) as c:
-                stats = await crawl_source(con, source, targets, Polite(c, server._check_url), limit=limit,
-                                           prev_listed=prev_listed)
+                polite = Polite(c, server._check_url)
+                stats = await crawl_source(con, source, targets, polite, limit=limit, prev_listed=prev_listed)
         elif source in sites.SITES:
             async with httpx.AsyncClient(timeout=60, follow_redirects=False, headers={"User-Agent": UA}) as c:
                 polite = Polite(c, check_site_url)
@@ -406,14 +455,56 @@ async def run_source(con: sqlite3.Connection, source: str, limit: int | None) ->
     )
     con.commit()
     log.info("%s done: %s ok=%s %s", source, stats, ok, note)
-    if not limit:  # alerts only for complete runs; failures never break the crawler
-        try:
+    try:  # alerting must never break the crawler
+        if polite is not None:
+            check_robots(con, polite)
+        if not limit:
             if ok:
                 alert.resolve(con, source, stats)
+                degraded_check(con, source, stats)
             else:
                 alert.raise_alert(con, source, note or "run failed", stats)
-        except Exception as exc:  # noqa: BLE001
-            log.error("alerting failed: %s", type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001
+        log.error("alerting failed: %s", type(exc).__name__)
+
+
+def check_robots(con: sqlite3.Connection, polite: Polite) -> None:
+    """A changed robots.txt is reported once (information mail); the new state is stored."""
+    for host, state in polite.robots_state.items():
+        row = con.execute("SELECT hash FROM robots WHERE host=?", (host,)).fetchone()
+        if row is not None and row["hash"] == state:
+            continue
+        con.execute(
+            "INSERT INTO robots(host, hash, changed) VALUES (?,?,?) "
+            "ON CONFLICT(host) DO UPDATE SET hash=excluded.hash, changed=excluded.changed",
+            (host, state, time.time()),
+        )
+        if row is not None:  # first sighting of a host is only stored
+            log.warning("robots.txt of %s changed", host)
+            alert.notify(
+                f"robots.txt changed on {host}",
+                f"The robots.txt of {host} changed since the last run (state: {state[:12]}).\n"
+                "Check whether the crawler may still fetch the documents of this host (see the log).",
+            )
+    con.commit()
+
+
+def degraded_check(con: sqlite3.Connection, source: str, stats: dict) -> None:
+    """Single documents that fail run after run: one summary mail per week, status 'degraded', no failed run."""
+    rows = store.persistent_failures(con, source)
+    key = f"{source}#docs"
+    if not rows:
+        alert.resolve(con, key, stats, quiet=True)
+        return
+    lines = [f"- {r['url']} ({r['reason']}, {r['runs']} runs)" for r in rows[:15]]
+    more = f"\n... and {len(rows) - 15} more" if len(rows) > 15 else ""
+    alert.raise_alert(
+        con, key, f"{len(rows)} documents keep failing", stats,
+        subject=f"{len(rows)} defective documents in {source}",
+        body=(f"Source {source}: {len(rows)} documents failed in at least 3 runs in a row. The source itself "
+              "works (status: degraded). These documents keep their old text or are missing:\n\n"
+              + "\n".join(lines) + more),
+    )
 
 
 def evaluate(stats: dict, prev_listed: int | None, limit: int | None) -> str:
@@ -437,14 +528,29 @@ def due(con: sqlite3.Connection, source: str) -> bool:
     return last is None or time.time() - last["finished"] > min_days * 86400
 
 
+RETRY_BASE_HOURS = float(os.environ.get("CRAWL_RETRY_HOURS", "24"))
+
+
+def should_run(con: sqlite3.Connection, source: str, now: float | None = None) -> bool:
+    """Weekly schedule, and a backoff after failures (24 h, 48 h, then 96 h) so that a blocked or
+    changed site is not asked every 20 minutes."""
+    now = now or time.time()
+    lt = time.localtime(now)
+    fails, last_attempt = store.failure_streak(con, source)
+    if fails == 0 and store.last_run(con, source) is None:
+        return True  # source never ran: start immediately
+    in_hour = lt.tm_hour == CRAWL_HOUR
+    if fails:
+        wait = RETRY_BASE_HOURS * 3600 * 2 ** (min(fails, 3) - 1)
+        return in_hour and now - last_attempt > wait - 2 * 3600  # 2 h slack: runs end later than they start
+    return due(con, source) and in_hour and (CRAWL_WEEKDAY is None or lt.tm_wday == CRAWL_WEEKDAY)
+
+
 async def loop(sources: list[str]) -> None:
     con = store.connect_rw()
     while True:
         for s in sources:
-            first = store.last_run(con, s) is None
-            now = time.localtime()
-            slot = now.tm_hour == CRAWL_HOUR and (CRAWL_WEEKDAY is None or now.tm_wday == CRAWL_WEEKDAY)
-            if due(con, s) and (first or slot):
+            if should_run(con, s):
                 await run_source(con, s, None)
         await asyncio.sleep(20 * 60)
 

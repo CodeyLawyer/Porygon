@@ -814,6 +814,25 @@ async def health(_: Request) -> PlainTextResponse:
     return PlainTextResponse("ok")
 
 
+STATUS_STALE_DAYS = float(os.environ.get("STATUS_STALE_DAYS", "9"))
+
+
+@mcp.custom_route("/status", methods=["GET"])
+async def status(_: Request) -> PlainTextResponse:
+    """Data status for an external monitor, without details: 200 ok / degraded, 503 stale / failed / nodata.
+
+    stale = no successful crawl for STATUS_STALE_DAYS days, failed = a source has an open alert (nothing listed,
+    blocked, layout changed), degraded = only single documents are defective."""
+    con = store.connect_ro()
+    try:
+        state = store.data_status(con, STATUS_STALE_DAYS)
+    finally:
+        if con is not None:
+            con.close()
+    return PlainTextResponse(state, status_code=200 if state in ("ok", "degraded") else 503,
+                             headers={"Cache-Control": "no-store"})
+
+
 @mcp.tool()
 async def list_weisungen(year: Optional[int] = None, query: Optional[str] = None) -> str:
     """List ElCom directives (Weisungen) published on elcom.admin.ch.
@@ -1393,7 +1412,7 @@ def client_ip(scope) -> str:
 
 
 class ApiKeyMiddleware:
-    """Pure ASGI middleware: everything except /health needs the API key.
+    """Pure ASGI middleware: everything except /health, / and /status needs the API key.
 
     Rate limits per client: RATE_LIMIT_PER_MIN requests per minute, and after AUTH_FAIL_LIMIT wrong
     keys within AUTH_FAIL_WINDOW seconds the client is blocked until the window has passed (HTTP 429).
@@ -1416,7 +1435,7 @@ class ApiKeyMiddleware:
                 )
                 return await resp(scope, receive, send)
             self.requests.hit(who)
-            if scope["path"] != "/":
+            if scope["path"] not in ("/", "/status"):  # landing page and status need no key (rate limited)
                 headers = dict(scope["headers"])
                 supplied = headers.get(b"x-api-key", b"")
                 auth = headers.get(b"authorization", b"")

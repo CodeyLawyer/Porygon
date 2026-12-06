@@ -184,8 +184,18 @@ commentaries and, if credentials are set, the VSE documents (PDFs only).
   of the last good run (`CRAWL_MIN_LISTED_RATIO`; the index is then **not** purged) or when more than
   half of the documents cannot be fetched. The crawler then sends an e-mail (SMTP settings only via
   `.env.crawler`, see `.env.crawler.example`), repeats it at most every 20 h and sends one mail when the
-  source works again. Without SMTP settings the alert is only logged. Individual defective documents do
-  not trigger an alert.
+  source works again. Without SMTP settings the alert is only logged.
+- **Block and layout detection:** captcha / "access denied" pages that come back with HTTP 200 count as
+  failures, several in a row stop the run. A robots.txt that answers with a server error or is unreachable
+  is treated as "disallow all" (RFC 9309); a *changed* robots.txt triggers one information mail.
+- **Retry backoff:** a failed source is tried again only after 24 h, then 48 h, then every 96 h
+  (`CRAWL_RETRY_HOURS`), at `CRAWL_HOUR`, instead of every 20 minutes.
+- **Single defective documents:** they do not fail a run. A document that fails in 3 runs in a row is
+  reported in one summary mail per week (state "degraded"); it disappears from the list as soon as it works
+  or is no longer listed.
+- **Status endpoint for monitoring:** `GET /status` (no key, rate limited, no details): `200 ok`,
+  `200 degraded`, `503 stale` (no successful crawl for `STATUS_STALE_DAYS`, default 9), `503 failed`
+  (a source has an open alert) or `503 nodata`. `/health` stays a pure liveness check.
 - **OCR for scanned PDFs:** the crawler image contains Tesseract (languages
   deu, fra, eng) and recognises PDFs without a text layer locally, page by page (200 dpi, max. 120
   pages and ~25 min per document, about 25-30 s per page at 0.5 CPU). The text starts with a notice

@@ -47,7 +47,16 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS alerts (
     source TEXT PRIMARY KEY, first_sent REAL, last_sent REAL, note TEXT, resolved INTEGER NOT NULL DEFAULT 0
 );
+-- documents that failed in the last run(s); a document that works again (or is no longer listed) disappears
+CREATE TABLE IF NOT EXISTS doc_failures (
+    id TEXT PRIMARY KEY, source TEXT NOT NULL, url TEXT NOT NULL, reason TEXT,
+    first_failed REAL NOT NULL, last_failed REAL NOT NULL, runs INTEGER NOT NULL DEFAULT 1
+);
+-- hash of robots.txt per host, to notice changes
+CREATE TABLE IF NOT EXISTS robots (host TEXT PRIMARY KEY, hash TEXT NOT NULL, changed REAL NOT NULL);
 """
+
+TEST_RUN_NOTE = "test run (--limit)"
 
 
 def connect_rw(path: str = DB_PATH) -> sqlite3.Connection:
@@ -164,6 +173,62 @@ def last_run(con: sqlite3.Connection, source: str) -> Optional[sqlite3.Row]:
     return con.execute(
         "SELECT * FROM runs WHERE source=? AND ok=1 ORDER BY finished DESC LIMIT 1", (source,)
     ).fetchone()
+
+
+def failure_streak(con: sqlite3.Connection, source: str) -> tuple[int, float]:
+    """(number of failed runs since the last successful one, end of the latest attempt); test runs ignored."""
+    ok = last_run(con, source)
+    since = ok["finished"] if ok else 0
+    row = con.execute(
+        "SELECT COUNT(*) AS n, MAX(finished) AS last FROM runs "
+        "WHERE source=? AND ok=0 AND finished>? AND COALESCE(note,'')<>?", (source, since, TEST_RUN_NOTE)
+    ).fetchone()
+    return row["n"], row["last"] or 0.0
+
+
+def record_doc_failure(con: sqlite3.Connection, doc_id: str, source: str, url: str, reason: str, now: float) -> None:
+    con.execute(
+        "INSERT INTO doc_failures(id, source, url, reason, first_failed, last_failed, runs) VALUES (?,?,?,?,?,?,1) "
+        "ON CONFLICT(id) DO UPDATE SET reason=excluded.reason, last_failed=excluded.last_failed, runs=runs+1",
+        (doc_id, source, url, reason[:200], now, now),
+    )
+
+
+def clear_healed_failures(con: sqlite3.Connection, source: str, run_started: float) -> None:
+    """Documents of this source that did not fail in the run that started at run_started are healed or gone."""
+    con.execute("DELETE FROM doc_failures WHERE source=? AND last_failed<?", (source, run_started))
+
+
+def persistent_failures(con: sqlite3.Connection, source: str, min_runs: int = 3) -> list[sqlite3.Row]:
+    return con.execute(
+        "SELECT id, url, reason, runs FROM doc_failures WHERE source=? AND runs>=? ORDER BY runs DESC, url",
+        (source, min_runs),
+    ).fetchall()
+
+
+def data_status(con: Optional[sqlite3.Connection], stale_days: float, now: Optional[float] = None) -> str:
+    """One word for monitors: ok | degraded (single documents defective) | stale | failed | nodata."""
+    if con is None:
+        return "nodata"
+    now = now or time.time()
+    try:
+        sources = [r[0] for r in con.execute(
+            "SELECT DISTINCT source FROM runs WHERE COALESCE(note,'')<>?", (TEST_RUN_NOTE,))]
+        if not sources:
+            return "nodata"
+        try:
+            open_alerts = [r[0] for r in con.execute("SELECT source FROM alerts WHERE resolved=0")]
+        except sqlite3.OperationalError:  # database written by an older crawler version
+            open_alerts = []
+        if any("#" not in a for a in open_alerts):
+            return "failed"
+        for s in sources:
+            row = con.execute("SELECT MAX(finished) AS f FROM runs WHERE source=? AND ok=1", (s,)).fetchone()
+            if not row["f"] or now - row["f"] > stale_days * 86400:
+                return "stale"
+        return "degraded" if open_alerts else "ok"
+    except sqlite3.Error:
+        return "nodata"
 
 
 def fmt_time(ts: float) -> str:
