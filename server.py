@@ -715,13 +715,32 @@ async def load_text(w: Document) -> str:
     return text
 
 
+def _pdf_page_text(page, data: bytes, index: int) -> str:
+    """Text of one PDF page. A page pypdf refuses (e.g. LimitReachedError "maximum number of tokens per stream")
+    must not make the whole document unreadable: try pdfium (installed with OCR), else leave the page empty. A
+    document in which no page yields text still ends in the "no extractable text" path (and so in OCR)."""
+    try:
+        return (page.extract_text() or "").strip()
+    except Exception:  # noqa: BLE001  pypdf raises many types on damaged or very complex pages
+        try:
+            import pypdfium2 as pdfium
+
+            pdf = pdfium.PdfDocument(data)
+            try:
+                return pdf[index].get_textpage().get_text_range().strip()
+            finally:
+                pdf.close()
+        except Exception:  # noqa: BLE001
+            return ""
+
+
 def extract_text(data: bytes, url: str) -> str:
     """Text of a fetched PDF or zg.ch commentary page (also used by the weekly crawler)."""
     if data[:5] == b"%PDF-" or _is_pdf_url(url):
         reader = PdfReader(io.BytesIO(data))
         pages = []
         for i, page in enumerate(reader.pages, 1):
-            pages.append(f"--- Seite {i} ---\n{(page.extract_text() or '').strip()}")
+            pages.append(f"--- Seite {i} ---\n{_pdf_page_text(page, data, i - 1)}")
         text = "\n\n".join(pages)
         if not re.search(r"\w", re.sub(r"--- Seite \d+ ---", "", text)):
             raise RuntimeError(
