@@ -14,6 +14,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   status:
     runs-on: ubuntu-latest

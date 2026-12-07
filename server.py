@@ -33,6 +33,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 import uvicorn
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from mcp.server.transport_security import TransportSecuritySettings
 from pypdf import PdfReader
 
@@ -278,6 +279,27 @@ def parse_listing(
 
 _listing_cache: dict[str, tuple[float, list[Document]]] = {}
 _text_cache: dict[str, str] = {}
+# What a listing could not load, per kind (cleared at every rebuild). A failing sub-source still must not hide the
+# others, but the caller is told that the list is incomplete, and an incomplete list is cached only briefly.
+_listing_notes: dict[str, list[str]] = {}
+LISTING_RETRY = 60  # seconds until an incomplete listing is built again
+
+
+def _note_incomplete(kind: str, what: str) -> None:
+    _listing_notes.setdefault(kind, []).append(what)
+
+
+def _cache_listing(kind: str, items: list[Document]) -> None:
+    age = LISTING_TTL - LISTING_RETRY if _listing_notes.get(kind) else 0  # then it expires after LISTING_RETRY seconds
+    _listing_cache[kind] = (time.monotonic() - age, items)
+
+
+def _incomplete_note(kind: str) -> str:
+    notes = _listing_notes.get(kind)
+    if not notes:
+        return ""
+    return ("\n\nNote: this list is INCOMPLETE, the following could not be loaded just now: "
+            + "; ".join(notes) + ". Try again in a minute or open the source website.")
 
 
 async def _load(kind: str, pages: list[tuple[str, str]], numbered: bool) -> list[Document]:
@@ -313,13 +335,14 @@ async def _cached(kind: str, builder) -> list[Document]:
     if cached and time.monotonic() - cached[0] < LISTING_TTL:
         return cached[1]
     seen, items = set(), []
+    _listing_notes[kind] = []
     for d in await builder():
         if d.id not in seen:
             seen.add(d.id)
             items.append(d)
     if not items:
         raise RuntimeError(f"No documents found for {kind} (page layout changed or unreachable)")
-    _listing_cache[kind] = (time.monotonic(), items)
+    _cache_listing(kind, items)
     log.info("Loaded %d documents (%s)", len(items), kind)
     return items
 
@@ -407,6 +430,7 @@ async def _esti_mitteilungen() -> list[Document]:
             docs = parse_pdf_links(await _page(url), url, "esti", "ESTI", "Mitteilung")
         except Exception as exc:  # noqa: BLE001
             log.warning("ESTI Mitteilungen %s failed: %s", y, exc)
+            _note_incomplete("esti-mitteilungen", f"ESTI notices of {y}")
             continue
         out += [dataclasses.replace(d, year=y) for d in docs]
         await asyncio.sleep(0.5)
@@ -649,6 +673,7 @@ async def _bau_pdf_pages() -> list[Document]:
             out += parse_pdf_links(html, page, prefix, authority, category)
         except Exception as exc:  # noqa: BLE001  one failing page must not hide the rest
             log.warning("Building-law page %s failed: %s", page, exc)
+            _note_incomplete("baukommentare", f"{authority} ({category})")
     for prefix, authority, category, title, url in BAU_DIRECT_DOCS:
         out.append(
             Document(
@@ -664,6 +689,7 @@ async def load_baukommentare() -> list[Document]:
     if cached and time.monotonic() - cached[0] < LISTING_TTL:
         return cached[1]
     items: list[Document] = []
+    _listing_notes["baukommentare"] = []
     sources = [  # a failing source must not hide the others
         ("Zug", lambda: _zug()), ("Luzern", lambda: _luzern()), ("Nidwalden", lambda: _nw()),
         ("SG/TG/AG/GR/OW", lambda: _bau_pdf_pages()),
@@ -673,6 +699,7 @@ async def load_baukommentare() -> list[Document]:
             items += await fn()
         except Exception as exc:  # noqa: BLE001
             log.warning("Building-law source %s failed: %s", name, exc)
+            _note_incomplete("baukommentare", name)
     if not items:
         raise RuntimeError("No building-law commentaries found (pages changed or unreachable)")
     seen, unique = set(), []
@@ -680,7 +707,7 @@ async def load_baukommentare() -> list[Document]:
         if d.id not in seen:  # same document listed on several pages
             seen.add(d.id)
             unique.append(d)
-    _listing_cache["baukommentare"] = (time.monotonic(), unique)
+    _cache_listing("baukommentare", unique)
     log.info("Loaded %d building-law commentaries", len(unique))
     return unique
 
@@ -760,7 +787,7 @@ def extract_text(data: bytes, url: str) -> str:
         text = "\n\n".join(pages)
         if not re.search(r"\w", re.sub(r"--- Seite \d+ ---", "", text)):
             raise RuntimeError(
-                "This PDF has no extractable text (probably a scan; OCR not supported)"
+                "This PDF has no extractable text (probably a scan; the live tools do not run OCR, the weekly crawler does)"
             )
         return text
     text = _html_main_text(data.decode("utf-8", "replace"))
@@ -791,6 +818,11 @@ def _filter(items: list[Document], year: Optional[int], query: Optional[str]) ->
 
 
 # --------------------------------------------------------------------------- MCP
+
+# Every tool only reads. The live tools fetch from the source websites (open world); the index tools read the local
+# SQLite index only.
+LIVE_READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+INDEX_READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 mcp = FastMCP(
     "porygon",
@@ -873,7 +905,7 @@ async def status(_: Request) -> PlainTextResponse:
                              headers={"Cache-Control": "no-store"})
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def list_weisungen(year: Optional[int] = None, query: Optional[str] = None) -> str:
     """List ElCom directives (Weisungen) published on elcom.admin.ch.
 
@@ -894,7 +926,7 @@ async def list_weisungen(year: Optional[int] = None, query: Optional[str] = None
     return f"{len(items)} directive(s):\n" + "\n".join(lines)
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def get_weisung(
     number: str, offset: int = 0, max_chars: int = DEFAULT_MAX_CHARS
 ) -> str:
@@ -920,7 +952,7 @@ async def get_weisung(
     return f"{head}\n{chunk}\n\n{foot}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def list_mitteilungen(year: Optional[int] = None, query: Optional[str] = None) -> str:
     """List ElCom communications (Mitteilungen) published on elcom.admin.ch.
 
@@ -942,7 +974,7 @@ async def list_mitteilungen(year: Optional[int] = None, query: Optional[str] = N
     return f"{len(items)} communication(s):\n" + "\n".join(lines)
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def get_mitteilung(
     id: str, offset: int = 0, max_chars: int = DEFAULT_MAX_CHARS
 ) -> str:
@@ -963,7 +995,7 @@ async def get_mitteilung(
     return f"{head}\n{chunk}\n\n{foot}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def list_berichte(
     year: Optional[int] = None, query: Optional[str] = None, category: Optional[str] = None
 ) -> str:
@@ -993,7 +1025,7 @@ async def list_berichte(
     return f"{len(items)} report(s):\n" + "\n".join(lines)
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def get_bericht(
     id: str, offset: int = 0, max_chars: int = DEFAULT_MAX_CHARS
 ) -> str:
@@ -1016,7 +1048,7 @@ async def get_bericht(
     return f"{head}\n{chunk}\n\n{foot}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def list_dokumente(
     kind: str, year: Optional[int] = None, query: Optional[str] = None
 ) -> str:
@@ -1043,12 +1075,12 @@ async def list_dokumente(
         return f"Unknown kind {kind!r}. Use one of: {', '.join(ALL_KINDS)}."
     items = _filter(await load_collection(k), year, query)
     if not items:
-        return "No documents found for these filters."
+        return "No documents found for these filters." + _incomplete_note(k)
     lines = [f"{w.id} | {w.date} | {w.title}" for w in items]
-    return f"{len(items)} document(s):\n" + "\n".join(lines)
+    return f"{len(items)} document(s):\n" + "\n".join(lines) + _incomplete_note(k)
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def get_dokument(id: str, offset: int = 0, max_chars: int = DEFAULT_MAX_CHARS) -> str:
     """Return the extracted text of a document PDF by id.
 
@@ -1070,7 +1102,7 @@ async def get_dokument(id: str, offset: int = 0, max_chars: int = DEFAULT_MAX_CH
     return f"{head}\n{chunk}\n\n{foot}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def search_faq(
     query: Optional[str] = None, category: Optional[str] = None, max_chars: int = 15_000
 ) -> str:
@@ -1113,7 +1145,7 @@ async def search_faq(
     return f"{len(hits)} match(es):\n\n" + "\n\n".join(out)
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def list_baukommentare(
     authority: Optional[str] = None, query: Optional[str] = None
 ) -> str:
@@ -1147,12 +1179,12 @@ async def list_baukommentare(
         words = query.lower().split()
         items = [d for d in items if all(x in f"{d.category} {d.title}".lower() for x in words)]
     if not items:
-        return "No commentaries found for these filters."
+        return "No commentaries found for these filters." + _incomplete_note("baukommentare")
     lines = [f"{d.id} | {d.category} | {d.title} | {d.url}" for d in items]
-    return f"{len(items)} entr(y/ies):\n" + "\n".join(lines)
+    return f"{len(items)} entr(y/ies):\n" + "\n".join(lines) + _incomplete_note("baukommentare")
 
 
-@mcp.tool()
+@mcp.tool(annotations=LIVE_READ_ONLY)
 async def get_baukommentar(id: str, offset: int = 0, max_chars: int = DEFAULT_MAX_CHARS) -> str:
     """Return the text of one building-law commentary entry (PDF or web page) by id.
 
@@ -1189,7 +1221,7 @@ def _search_sources(source: Optional[str]) -> list[str]:
     return [s] if s in allowed else []
 
 
-@mcp.tool()
+@mcp.tool(annotations=INDEX_READ_ONLY)
 async def search_documents(
     query: str, source: Optional[str] = None, category: Optional[str] = None, limit: int = 8
 ) -> str:
@@ -1228,7 +1260,7 @@ async def search_documents(
     try:
         srcs = _search_sources(source)
         if not srcs:
-            return "Unknown or unavailable source. Use elcom, baurecht, esti, bfe or swissgrid, or omit it."
+            return f"Unknown or unavailable source. Use one of: {', '.join(_search_sources(None))}, or omit it."
         hits = store.search(con, query, srcs, category, limit)
         stand = []
         for s in srcs:
@@ -1261,7 +1293,7 @@ def _parse_since(since: Optional[str], days: int) -> float:
     return time.time() - max(1, min(days, 365)) * 86400
 
 
-@mcp.tool()
+@mcp.tool(annotations=INDEX_READ_ONLY)
 async def list_neuigkeiten(
     since: Optional[str] = None, days: int = 14, source: Optional[str] = None,
     category: Optional[str] = None, limit: int = 40,
@@ -1340,7 +1372,7 @@ SOURCE_INFO = {
 }
 
 
-@mcp.tool()
+@mcp.tool(annotations=INDEX_READ_ONLY)
 async def quellen_uebersicht() -> str:
     """Overview of all sources: content, number of indexed documents, index state, matching tools.
 
@@ -1371,7 +1403,7 @@ async def quellen_uebersicht() -> str:
     return "\n".join(out)
 
 
-@mcp.tool()
+@mcp.tool(annotations=INDEX_READ_ONLY)
 async def get_indexed_document(
     id: str, offset: int = 0, max_chars: int = DEFAULT_MAX_CHARS
 ) -> str:
@@ -1404,7 +1436,7 @@ async def get_indexed_document(
     if not row or (row["source"] == "vse" and not EXPOSE_VSE):
         return f"Document {id!r} not found in the index."
     if not row["text"]:
-        return f"{row['title']}: no extractable text (scanned PDF, OCR is not supported). Open the original: {row['url']}"
+        return f"{row['title']}: no extractable text (a scanned PDF without a usable OCR result). Open the original: {row['url']}"
     chunk, foot = _page_text(row["text"], offset, max_chars)
     head = (
         f"[{SOURCE_LABEL.get(row['source'], row['source'])} · {row['category']}] {row['title']}\n"

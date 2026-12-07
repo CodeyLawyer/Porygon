@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# `shell: bash` is what makes GitHub run steps with -e -o pipefail (the implicit default has no pipefail), so a failing
+# `docker save | gzip` can no longer pass silently.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -36,6 +42,20 @@ jobs:
           if git ls-files | grep -E '(^|/)\.env(\.crawler)?$|\.db$'; then
             echo "Secret or database file is tracked"; exit 1
           fi
+
+  secrets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the whole history, not only the last commit
+      - name: Scan the history for secrets (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   docker:
     runs-on: ubuntu-latest
