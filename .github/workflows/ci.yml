@@ -23,8 +23,8 @@ jobs:
         # 3.12 = Dockerfile (production); 3.14 = development interpreter
         python-version: ["3.12", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -49,11 +49,11 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # the whole history, not only the last commit
       - name: Scan the history for secrets (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -61,14 +61,14 @@ jobs:
     runs-on: ubuntu-latest
     needs: checks
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build server image
         run: docker build --target server -t porygon:latest .
       - name: Build crawler image
         run: docker build --target crawler -t porygon-crawler:latest .
       - name: Save the images for deploy/deploy.sh (IMAGE_SOURCE=load)
         run: docker save porygon:latest porygon-crawler:latest | gzip > porygon-images.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: porygon-images
           path: porygon-images.tar.gz
