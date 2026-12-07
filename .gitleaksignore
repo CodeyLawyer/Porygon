@@ -1,0 +1,5 @@
+# Reviewed 07.12.2026: documentation examples with a placeholder in the header, not secrets.
+# web/index.html, curl example for users: x-api-key: DEIN_API_KEY
+e3975c5978dfcad92f963ce5dbde4028eabbdc4b:web/index.html:curl-auth-header:94
+# deploy/DEPLOY.md, log check with a probe value: x-api-key: PROBE-NOT-A-REAL-KEY
+fa1466003a7fc96cc3f9f977b0c619d9af48029e:deploy/DEPLOY.md:curl-auth-header:68
