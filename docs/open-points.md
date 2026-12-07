@@ -25,11 +25,7 @@ Status of the last work on operations and quality. Deliberately not done, or to 
 - **Personal keys** need a one-time change of the client connections (e.g. Copilot Studio) when moving away from
   the single shared key.
 
-## From the MCP audit (07.12.2026, revision 74887f1; not yet worked off)
-- **No tests of the tools and parsers** against recorded pages (no fixtures, no live test, no mutation practice).
-- **Fetch client per call** (`_fetch`), no lifespan; tools return plain strings (no output schema).
-- **Search results**: a silent `limit` (default 8) and a silent cut of the query to 12 words.
-- **Egress**: allowlist in code only; no check of the resolved IP, no DNS pinning.
-- **Logging**: plain text, no structured fields, no trace; no ready marker at start-up.
-- **Not applicable by design (to be recorded as accepted):** OAuth scopes and metadata, tool namespaces,
-  package-registry checks (the project is a Docker image), the Zurich compliance layer.
+## From the MCP audit (07.12.2026, revision 74887f1)
+Done, decided and still open: see [mcp-audit.md](mcp-audit.md). Still open in short: SDK output schemas, the silent search
+`limit` and query cut, DNS pinning, tracing, live tests against the sources and a mutation practice, re-audit of the
+changed checks.
