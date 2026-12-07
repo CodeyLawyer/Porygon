@@ -49,6 +49,9 @@ MAX_CONSECUTIVE_FAILURES = 5
 # a run counts as failed when fewer than this share of the last good run's documents is listed,
 # or when more than MAX_FAILED_RATIO of the listed documents could not be fetched (block, robots, 4xx)
 MIN_LISTED_RATIO = float(os.environ.get("CRAWL_MIN_LISTED_RATIO", "0.5"))
+# Largest document the crawler fetches (the MCP server keeps its own, smaller limit for live fetches). Two Graubuenden
+# guidelines are 50 and 80 MB; the crawler container has 768 MB, so 100 MB leaves room for parsing.
+CRAWL_MAX_PDF_BYTES = int(float(os.environ.get("CRAWL_MAX_PDF_MB", "100")) * 1024 * 1024)
 MAX_FAILED_RATIO = 0.5
 MIN_LISTED_FOR_RATIO = 10  # below this many documents the ratios are not meaningful
 OCR_ENABLED = ocr.available()  # only true in the crawler image (Tesseract installed)
@@ -269,7 +272,7 @@ async def baurecht_targets() -> list[Target]:
 
 async def crawl_source(
     con: sqlite3.Connection, source: str, targets: list[Target], http: Polite,
-    max_bytes: int = server.MAX_PDF_BYTES, limit: int | None = None, prev_listed: int | None = None,
+    max_bytes: int = CRAWL_MAX_PDF_BYTES, limit: int | None = None, prev_listed: int | None = None,
 ) -> dict:
     stats = {"listed": len(targets), "fetched": 0, "unchanged": 0, "failed": 0}
     now = time.time()

@@ -715,6 +715,19 @@ async def load_text(w: Document) -> str:
     return text
 
 
+def _pdfium_pages(data: bytes) -> list[str]:
+    """Whole document through pdfium, for a file pypdf cannot open. Without pdfium (the server image) the error stays."""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        raise RuntimeError("This PDF cannot be read (pypdf refused it and pdfium is not installed)") from None
+    pdf = pdfium.PdfDocument(data)
+    try:
+        return [f"--- Seite {i + 1} ---\n{pdf[i].get_textpage().get_text_range().strip()}" for i in range(len(pdf))]
+    finally:
+        pdf.close()
+
+
 def _pdf_page_text(page, data: bytes, index: int) -> str:
     """Text of one PDF page. A page pypdf refuses (e.g. LimitReachedError "maximum number of tokens per stream")
     must not make the whole document unreadable: try pdfium (installed with OCR), else leave the page empty. A
@@ -737,10 +750,13 @@ def _pdf_page_text(page, data: bytes, index: int) -> str:
 def extract_text(data: bytes, url: str) -> str:
     """Text of a fetched PDF or zg.ch commentary page (also used by the weekly crawler)."""
     if data[:5] == b"%PDF-" or _is_pdf_url(url):
-        reader = PdfReader(io.BytesIO(data))
-        pages = []
-        for i, page in enumerate(reader.pages, 1):
-            pages.append(f"--- Seite {i} ---\n{_pdf_page_text(page, data, i - 1)}")
+        try:
+            reader = PdfReader(io.BytesIO(data))
+            pages = []
+            for i, page in enumerate(reader.pages, 1):
+                pages.append(f"--- Seite {i} ---\n{_pdf_page_text(page, data, i - 1)}")
+        except Exception:  # noqa: BLE001  pypdf refuses the file itself (e.g. LimitReachedError on the page tree)
+            pages = _pdfium_pages(data)
         text = "\n\n".join(pages)
         if not re.search(r"\w", re.sub(r"--- Seite \d+ ---", "", text)):
             raise RuntimeError(
