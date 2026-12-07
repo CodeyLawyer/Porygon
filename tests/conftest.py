@@ -9,6 +9,7 @@ sys.path.insert(0, ROOT)
 os.environ.setdefault("PORYGON_DB", os.path.join(tempfile.mkdtemp(), "import-time.db"))
 os.environ.setdefault("MCP_API_KEY", "test-key-not-a-secret")
 os.environ["KEYS_FILE"] = os.path.join(tempfile.mkdtemp(), "keys.json")
+os.environ["RESOLVE_CHECK"] = "0"  # no real DNS in tests; tests of the check switch it on themselves
 
 import pytest  # noqa: E402
 

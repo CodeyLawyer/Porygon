@@ -268,7 +268,10 @@ or the tool returns `No documents found`. Plan for this:
 ## Security notes
 
 - Tools accept no URLs; documents are looked up by number or id, and every outgoing request,
-  including redirects, must target an https host in `ALLOWED_FETCH_HOSTS` (ElCom and the approved authorities).
+  including redirects, must target an https host in `ALLOWED_FETCH_HOSTS` (ElCom and the approved authorities),
+  and that host must resolve to public addresses only (loopback, private ranges and link-local addresses are
+  refused; `RESOLVE_CHECK=0` switches this off). Limit: no DNS pinning, so an answer that changes between the check
+  and the connection is not caught.
 - All endpoints except `/health` and the instruction page `/` need the API key (`x-api-key` or
   `Authorization: Bearer`, compared in constant time). Per-client rate limit and a block after
   repeated wrong keys (section 6).
@@ -284,6 +287,9 @@ or the tool returns `No documents found`. Plan for this:
 ## Operations
 
 Deploy, rollback, backup, alert runbook, disk budget and schedule are in [deploy/DEPLOY.md](deploy/DEPLOY.md).
+Logs: plain text by default; `LOG_FORMAT=json` writes one JSON object per line (ts, level, logger, msg, exception
+type, never the traceback text). At start-up the server logs `porygon ready: listening on HOST:PORT` once the app is
+built and keys are loaded. The audit of 07.12.2026 and what was decided about it: [docs/mcp-audit.md](docs/mcp-audit.md).
 Open points are listed in [docs/open-points.md](docs/open-points.md), the release checklist in
 [docs/legal-gate.md](docs/legal-gate.md). Tests: `pip install -r requirements-dev.txt && pytest`.
 

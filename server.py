@@ -18,10 +18,12 @@ import asyncio
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import os
 import re
+import socket
 import sqlite3
 import time
 from collections import deque
@@ -43,7 +45,30 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 log = logging.getLogger("porygon")
-logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line (LOG_FORMAT=json): ts, level, logger, msg, and the exception type if there is one.
+    The traceback text is left out on purpose: it can carry request data."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {"ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"), "level": record.levelname,
+                 "logger": record.name, "msg": record.getMessage()}
+        if record.exc_info and record.exc_info[0]:
+            entry["exc_type"] = record.exc_info[0].__name__
+        return json.dumps(entry, ensure_ascii=False)
+
+
+def setup_logging() -> None:
+    handler = logging.StreamHandler()
+    if os.environ.get("LOG_FORMAT", "text").lower() == "json":
+        handler.setFormatter(JsonFormatter())
+    else:
+        handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), handlers=[handler])
+
+
+setup_logging()
 logging.getLogger("pypdf").setLevel(logging.ERROR)  # noisy font warnings
 
 # --------------------------------------------------------------------------- config
@@ -171,12 +196,44 @@ ALLOWED_HOSTS = [
 # --------------------------------------------------------------------------- security
 
 
+class UrlNotAllowed(ValueError):
+    """The URL is outside the policy (scheme, host, port, or a host that resolves to a non-public address).
+    Deliberately a different type from a resolver or network failure (OSError, httpx errors): those are transient and
+    may be retried, a policy violation never."""
+
+
 def _check_url(url: str) -> str:
     """Only https URLs on the allowlisted hosts are allowed (also for redirects)."""
     p = urlparse(url)
     if p.scheme != "https" or p.hostname not in ALLOWED_FETCH_HOSTS or p.port not in (None, 443):
-        raise ValueError(f"URL not allowed: {url}")
+        raise UrlNotAllowed(f"URL not allowed: {url}")
     return url
+
+
+_PUBLIC_HOSTS: dict[str, float] = {}  # host -> monotonic time of the last positive check
+HOST_CHECK_TTL = 300  # seconds a positive answer is reused
+
+
+async def assert_public_host(host: str | None) -> None:
+    """The host must resolve to public addresses only. The allowlist names hosts; this stops a name that has been
+    pointed at an internal address (loopback, private ranges, link-local, the metadata address, ...).
+
+    Limit: httpx resolves the name again when it connects, so a DNS answer that changes between the two lookups is not
+    caught (no pinning). `RESOLVE_CHECK=0` switches the check off (tests, hosts without DNS)."""
+    if not host or os.environ.get("RESOLVE_CHECK", "1") == "0":
+        return
+    now = time.monotonic()
+    if now - _PUBLIC_HOSTS.get(host, -1e9) < HOST_CHECK_TTL:
+        return
+    # A resolver failure (socket.gaierror) is not caught here: it is transient and says nothing about policy.
+    infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if ip.version == 6 and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            raise UrlNotAllowed(f"Host {host} resolves to a non-public address")
+    _PUBLIC_HOSTS[host] = now
 
 
 for _page in (
@@ -193,24 +250,41 @@ for _page in (
     _check_url(_page)
 
 
+_http: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+
+def _client() -> httpx.AsyncClient:
+    """One client (connection pool) for the live tools instead of one per request. It is created on first use and
+    belongs to the running event loop. No FastMCP lifespan is used for it: in stateless mode the SDK would run a
+    lifespan per request. The process ends with the pool."""
+    global _http
+    loop = asyncio.get_running_loop()
+    if _http is None or _http[0] is not loop or _http[0].is_closed():
+        client = httpx.AsyncClient(
+            timeout=HTTP_TIMEOUT, follow_redirects=False, headers={"User-Agent": USER_AGENT},
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+        )
+        _http = (loop, client)
+    return _http[1]
+
+
 async def _fetch(url: str, max_bytes: int | None = None) -> bytes:
     """GET with manual redirect handling so every hop is checked."""
-    async with httpx.AsyncClient(
-        timeout=HTTP_TIMEOUT, follow_redirects=False, headers={"User-Agent": USER_AGENT}
-    ) as client:
-        for _ in range(5):
-            _check_url(url)
-            async with client.stream("GET", url) as resp:
-                if resp.is_redirect:
-                    url = urljoin(url, resp.headers.get("location", ""))
-                    continue
-                resp.raise_for_status()
-                buf = bytearray()
-                async for chunk in resp.aiter_bytes():
-                    buf += chunk
-                    if max_bytes and len(buf) > max_bytes:
-                        raise ValueError("Document exceeds size limit")
-                return bytes(buf)
+    client = _client()
+    for _ in range(5):
+        _check_url(url)
+        await assert_public_host(urlparse(url).hostname)
+        async with client.stream("GET", url) as resp:
+            if resp.is_redirect:
+                url = urljoin(url, resp.headers.get("location", ""))
+                continue
+            resp.raise_for_status()
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes():
+                buf += chunk
+                if max_bytes and len(buf) > max_bytes:
+                    raise ValueError("Document exceeds size limit")
+            return bytes(buf)
     raise ValueError("Too many redirects")
 
 
@@ -429,7 +503,7 @@ async def _esti_mitteilungen() -> list[Document]:
         try:
             docs = parse_pdf_links(await _page(url), url, "esti", "ESTI", "Mitteilung")
         except Exception as exc:  # noqa: BLE001
-            log.warning("ESTI Mitteilungen %s failed: %s", y, exc)
+            log.warning("ESTI Mitteilungen %s failed: %s: %s", y, type(exc).__name__, exc)
             _note_incomplete("esti-mitteilungen", f"ESTI notices of {y}")
             continue
         out += [dataclasses.replace(d, year=y) for d in docs]
@@ -672,7 +746,7 @@ async def _bau_pdf_pages() -> list[Document]:
             html = (await _fetch(page, max_bytes=5_000_000)).decode("utf-8", "replace")
             out += parse_pdf_links(html, page, prefix, authority, category)
         except Exception as exc:  # noqa: BLE001  one failing page must not hide the rest
-            log.warning("Building-law page %s failed: %s", page, exc)
+            log.warning("Building-law page %s failed: %s: %s", page, type(exc).__name__, exc)
             _note_incomplete("baukommentare", f"{authority} ({category})")
     for prefix, authority, category, title, url in BAU_DIRECT_DOCS:
         out.append(
@@ -698,7 +772,7 @@ async def load_baukommentare() -> list[Document]:
         try:
             items += await fn()
         except Exception as exc:  # noqa: BLE001
-            log.warning("Building-law source %s failed: %s", name, exc)
+            log.warning("Building-law source %s failed: %s: %s", name, type(exc).__name__, exc)
             _note_incomplete("baukommentare", name)
     if not items:
         raise RuntimeError("No building-law commentaries found (pages changed or unreachable)")
@@ -1615,4 +1689,7 @@ def build_app():
 
 
 if __name__ == "__main__":
-    uvicorn.run(build_app(), host=HOST, port=PORT, log_level="info")
+    app = build_app()
+    # Marker for operators and monitors: the app is built (keys loaded, 15 tools) and the listener opens next.
+    log.info("porygon ready: listening on %s:%s", HOST, PORT)
+    uvicorn.run(app, host=HOST, port=PORT, log_level="info")

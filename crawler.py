@@ -105,7 +105,7 @@ def check_site_url(url: str) -> str:
     if p.scheme != "https" or p.port not in (None, 443) or (
         p.hostname not in server.ALLOWED_FETCH_HOSTS and p.hostname not in sites.EXTRA_HOSTS
     ):
-        raise ValueError(f"URL not allowed: {url}")
+        raise server.UrlNotAllowed(f"URL not allowed: {url}")
     return url
 
 
@@ -168,6 +168,7 @@ class Polite:
             headers["If-Modified-Since"] = last_modified
         for _ in range(5):
             self.url_check(url)
+            await server.assert_public_host(urlparse(url).hostname)
             await self.pause()
             async with self.client.stream("GET", url, headers=headers) as resp:
                 if resp.status_code == 304:  # checked first: httpx reports 304 as is_redirect
@@ -374,14 +375,14 @@ async def crawl_source(
             con.execute("UPDATE docs SET seen_at=? WHERE id=?", (now, t.id))
             stats["failed"] += 1
             store.record_doc_failure(con, t.id, source, t.url, type(exc).__name__, now)
-            log.warning("%s: %s", t.url, exc)
+            log.warning("%s: %s: %s", t.url, type(exc).__name__, exc)
             if isinstance(exc, httpx.HTTPError):
                 consecutive += 1
         except Exception as exc:  # noqa: BLE001  e.g. a broken PDF: skip, keep the old text
             con.execute("UPDATE docs SET seen_at=? WHERE id=?", (now, t.id))
             stats["failed"] += 1
             store.record_doc_failure(con, t.id, source, t.url, "unreadable", now)
-            log.warning("%s: unreadable (%s)", t.url, exc)
+            log.warning("%s: unreadable (%s: %s)", t.url, type(exc).__name__, exc)
         if consecutive >= MAX_CONSECUTIVE_FAILURES:
             raise Abort(f"{MAX_CONSECUTIVE_FAILURES} consecutive failures, stopping this run")
     if not limit and stats["listed"] and prev_listed and stats["listed"] < prev_listed * MIN_LISTED_RATIO:
