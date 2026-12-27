@@ -32,6 +32,9 @@ SITES: dict[str, Site] = {
         key="pronovo", label="Pronovo", host="pronovo.ch",
         sitemaps=("https://pronovo.ch/page-sitemap1.xml", "https://pronovo.ch/page-sitemap2.xml"),
         include=r"^/de/",  # documents under /downloads are disallowed by robots.txt: pages only
+        # Listed in the sitemap, but the site itself answers HTTP 500 (WordPress error) since at least 09.12.2026.
+        # Remove this line once the page works again.
+        exclude=r"/erneuerbare-treib-und-brennstoffe-bt/dokumente-branchenanlaesse/?$",
     ),
     "edoeb": Site(
         key="edoeb", label="EDÖB", host="www.edoeb.admin.ch",
