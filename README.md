@@ -3,7 +3,8 @@
 An MCP server (Streamable HTTP, API-key protected) that gives an AI agent (e.g. Microsoft Copilot
 Studio, Claude) search and read access to public documents of Swiss regulators and authorities:
 ElCom (directives, communications, decisions, reports, FAQs, press releases), ESTI, BFE, Swissgrid,
-Pronovo, EDÖB, BACS, BAKOM, EnDK, EnergieSchweiz and commentaries on cantonal building law
+Pronovo, EDÖB, BACS, BAKOM, EnDK, EnergieSchweiz, Preisüberwacher, METAS, BKB, KBOB, BAFU, ComCom,
+WEKO and commentaries on cantonal building law
 (ZG, LU, NW, SG, TG, AG, GR, OW). Law texts and court decisions are deliberately not included.
 A weekly crawler builds a SQLite full-text index (with local OCR for scanned PDFs). The full list
 of sources, with access and usage notes, is in [`SOURCES.md`](SOURCES.md).
@@ -37,7 +38,7 @@ of sources, with access and usage notes, is in [`SOURCES.md`](SOURCES.md).
 | `get_dokument(id, offset?, max_chars?)` | Extracted text of any document PDF by id (works for all `list_*` ids except directives) |
 | `list_baukommentare(authority?, query?)` | Commentaries on cantonal building law: Zug, Luzern, Nidwalden, St. Gallen, Thurgau, Aargau, Graubünden, Obwalden (see `SOURCES.md`); id, category, title, url; title search only |
 | `get_baukommentar(id, offset?, max_chars?)` | Text of one commentary entry (web page or PDF), with source link |
-| `search_documents(query, source?, category?, limit?)` | **Full-text** search (with snippets) over the weekly index: sources `elcom`, `baurecht`, `esti`, `bfe`, `swissgrid`, `pronovo`, `edoeb`, `bacs`, `bakom`, `endk`, `energieschweiz`, `vse` (VSE only if `EXPOSE_VSE=true`); VSE content only if `EXPOSE_VSE=true` |
+| `search_documents(query, source?, category?, limit?)` | **Full-text** search (with snippets) over the weekly index: sources `elcom`, `baurecht`, `esti`, `bfe`, `swissgrid`, `pronovo`, `edoeb`, `bacs`, `bakom`, `endk`, `energieschweiz`, `preisueberwacher`, `metas`, `bkb`, `kbob`, `bafu`, `comcom`, `weko`, `vse` (VSE only if `EXPOSE_VSE=true`); VSE content only if `EXPOSE_VSE=true` |
 | `get_indexed_document(id, offset?, max_chars?)` | Indexed full text of a hit (ids from `search_documents`), paged |
 | `list_neuigkeiten(since?, days?, source?, category?, limit?)` | New or changed documents in the weekly index (newest first); a source's first crawl is baseline, not news |
 | `quellen_uebersicht()` | Sources with content, document counts, index state and matching tools |
@@ -257,7 +258,7 @@ or the tool returns `No documents found`. Plan for this:
 
 ## 9. Adding more data later
 
-- **New website for the full-text index only:** add a `Site` to `sites.py` (sitemap + include/exclude patterns on the URL path, or lists of PDFs), add its host to `sites.EXTRA_HOSTS`, the source name to `CRAWL_SOURCES`, and to `SOURCE_LABEL` / `_search_sources` in `server.py`.
+- **New website for the full-text index only:** add a `Site` to `sites.py` (sitemap + include/exclude patterns on the URL path, `pdf_exclude` for linked PDFs, or lists of PDFs), add its host to `sites.EXTRA_HOSTS`, the source name to `CRAWL_SOURCES`, and to `SOURCE_LABEL` / `_search_sources` in `server.py`.
 - **New document page** with the same ElCom download list: add it to `COLLECTIONS` (or
   `BERICHTE_PAGES`) in `server.py`. It is then available via `list_dokumente(kind)`, `get_dokument`.
 - **New FAQ page** with accordions: add it to `FAQ_PAGES`.

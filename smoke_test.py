@@ -46,6 +46,13 @@ CHECKS = [
     ("search_documents", {"query": "Herkunftsnachweise", "source": "pronovo"}, 1),
     ("search_documents", {"query": "EnDK", "source": "endk"}, 1),
     ("search_documents", {"query": "Ladeinfrastruktur", "source": "energieschweiz"}, 1),
+    ("search_documents", {"query": "Gas", "source": "preisueberwacher"}, 1),
+    ("search_documents", {"query": "Messmittel", "source": "metas"}, 1),
+    ("search_documents", {"query": "Beschaffung", "source": "bkb"}, 1),
+    ("search_documents", {"query": "Werkvertrag", "source": "kbob"}, 1),
+    ("search_documents", {"query": "Hochspannungsleitungen", "source": "bafu"}, 1),
+    ("search_documents", {"query": "Interkonnektion", "source": "comcom"}, 1),
+    ("search_documents", {"query": "Submissionsabreden", "source": "weko"}, 1),
     ("quellen_uebersicht", {}, 0),  # first line starts with text, so 0 entries parse as ok
     ("list_neuigkeiten", {"since": "01.01.2000"}, 0),  # must answer without error (0 = none yet)
     ("list_baukommentare", {"authority": "Zug"}, 100),

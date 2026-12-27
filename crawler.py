@@ -312,6 +312,8 @@ async def crawl_source(
                         check_site_url(url)
                     except ValueError:
                         continue
+                    if not sites.wants_pdf(sites.SITES[t.site], title, url):
+                        continue
                     pid = sites.doc_id(t.site, url)
                     if pid not in queued and not limit:
                         queued.add(pid)
@@ -640,7 +642,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--loop", action="store_true")
-    ap.add_argument("--sources", default=os.environ.get("CRAWL_SOURCES", "elcom,baurecht,esti,bfe,swissgrid,pronovo,edoeb,bacs,bakom,endk,energieschweiz,vse"))
+    ap.add_argument("--sources", default=os.environ.get("CRAWL_SOURCES", "elcom,baurecht,esti,bfe,swissgrid,pronovo,edoeb,bacs,bakom,endk,energieschweiz,"
+                                                                      "preisueberwacher,metas,bkb,kbob,bafu,comcom,weko,vse"))
     ap.add_argument("--limit", type=int, default=None, help="only the first N documents per source (test)")
     ap.add_argument("--ack-robots", action="store_true", help="acknowledge the current robots.txt of all known hosts")
     ap.add_argument("--test-mail", action="store_true", help="send a test alert mail and exit")

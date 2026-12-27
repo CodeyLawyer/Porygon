@@ -2,7 +2,7 @@
 
 Single list of all sources. **Only sources under "Included" are served by the server.**
 A source is added only after explicit approval by the project owner; proposals are not built.
-Last updated: 05.12.2026
+Last updated: 27.12.2026
 
 ## Included (live in the server)
 
@@ -18,24 +18,32 @@ Last updated: 05.12.2026
 | ESTI: Weisungen, Mitteilungen | 31 technical directives + 153 notices 2004-2026 (PDF) | `Allow: /`; federal legal notice could not be read (HTTP 403) | live, 1 h | 15.11.2026 |
 | BFE: Herkunftsnachweis-FAQ, publications | 49 FAQ entries (HTML) + 26 PDFs from two pubdb collections (Smart Grids, Anschlussbedingungen für Produzenten) | robots allows; federal legal notice not readable | live, 1 h | 15.11.2026 |
 | Swissgrid: ancillary services, tariffs, grid connection | 17 PDFs | robots `Allow: /`; **legal notice: copyright reserved, reproduction/use for public or commercial purposes needs written consent** | live, 1 h | 15.11.2026 |
-| Pronovo (`pronovo.ch/de/`) | 66 web pages: Herkunftsnachweise, Förderung (Einmalvergütung, MKF), FAQ, Auktionen. Documents under `/downloads` are **not** fetched (robots.txt disallows them) | robots: `Disallow: /downloads`, `/img`; AI crawlers not blocked | weekly crawl (search only) | 15.11.2026 |
+| Pronovo (`pronovo.ch/de/`) | 65 web pages (one more is left out because the site answers it with HTTP 500, see `sites.py`): Herkunftsnachweise, Förderung (Einmalvergütung, MKF), FAQ, Auktionen. Documents under `/downloads` are **not** fetched (robots.txt disallows them) | robots: `Disallow: /downloads`, `/img`; AI crawlers not blocked | weekly crawl (search only) | 15.11.2026 |
 | EDÖB (Datenschutz) | 45 selected pages (Merkblätter, Leitfäden, FAQ, Datenschutz-Folgenabschätzung, KI und Datenschutz, Arbeitgeber, Forschung, Vereine) plus the PDFs they link | selection by URL pattern in `sites.py`; robots allows; federal legal notice not readable | weekly crawl (search only) | 15.11.2026 |
 | BACS (Cybersicherheit) | 21 selected pages (Meldepflicht incl. FAQ and legal basis, Ransomware, Schwachstellen-Management, IKT-Minimalstandards, KMU, Lageberichte) plus linked PDFs; no warnings/news/half-year reports | selection by URL pattern; robots allows | weekly crawl (search only) | 15.11.2026 |
 | BAKOM (Telekom) | ~120 selected pages on telecom regulation (Breitband, Glasfaser, Fernmeldedienste, Netzneutralität, Preise, Notruf, Domain, Roaming); radio/TV, frequencies, amateur radio excluded. **Selection by keywords in the URL; some noise and gaps possible** | robots allows | weekly crawl (search only) | 15.11.2026 |
 | EnDK (Energiedirektorenkonferenz) | ~87 PDFs: Stellungnahmen and Publikationen (`endk.ch/publikationen/`) + MuKEn 2025 documents (`energiehub-gebaeude.ch`) | robots allows (both hosts) | weekly crawl (search only) | 15.11.2026 |
 | EnergieSchweiz (`energieschweiz.ch`) | 220 practice pages: Ladeinfrastruktur, Gemeinden, Unternehmen, Erneuerbare Energien, Tools; without e-mobility roadmap, stories, podcasts, consumer pages. Mixed depth, partly marketing | robots only blocks `/search` | weekly crawl (search only) | 30.11.2026 |
+| Preisüberwacher | ~40 pages (gas, district heating, water, electricity, telecom, FAQ, consultation duty, studies since 2016) + ~120 linked PDFs. Without the ~150 recommendations to single municipalities on water, health, post, transport, annual reports, court decisions | robots allows; federal legal notice: reproduction needs written consent (see usage notes) | weekly crawl (search only) | 27.12.2026 |
+| METAS (metrology) | 23 pages (electricity and heat meters, EV charging stations, verification, legal metrology) + ~20 PDFs; superseded EMmV directives and unrelated instruments left out | robots allows; federal legal notice: reproduction needs written consent (see usage notes) | weekly crawl (search only) | 27.12.2026 |
+| BKB (federal procurement conference) | 22 pages + ~55 PDFs: guides, recommendations, GTC of the Confederation, sanctions. **Written for the Confederation (BöB/VöB); cantonal and municipal bodies are under the IVöB** | robots allows; federal legal notice: reproduction needs written consent (see usage notes) | weekly crawl (search only) | 27.12.2026 |
+| KBOB (construction procurement) | 11 pages + ~100 PDFs: guides, model contracts, price adjustment, building technology. Same note as BKB | robots allows; federal legal notice: reproduction needs written consent (see usage notes) | weekly crawl (search only) | 27.12.2026 |
+| BAFU: enforcement aids | 42 pages + ~130 PDFs: NISV (power lines, transformer stations, mobile antennas), construction and industrial noise, soil, contaminated sites, EIA, SF6, refrigerants, hydropower remediation | robots allows; federal legal notice: reproduction needs written consent (see usage notes) | weekly crawl (search only) | 27.12.2026 |
+| ComCom | 51 pages + ~80 PDFs: network access, interconnection, fibre, licences, decisions of the commission (partly French), statements | robots allows; own legal notice: reproduction needs written consent | weekly crawl (search only) | 27.12.2026 |
+| WEKO | 21 pages + ~35 PDFs: notices, explanations, leaflets, bid rigging, notification forms, internal market. No court decisions, no annual reports | robots allows; federal legal notice: reproduction needs written consent (see usage notes) | weekly crawl (search only) | 27.12.2026 |
 | VSE (strom.ch): documents (`/de/download`, partly member-only) | PDFs (scans recognised by OCR); zip/xlsx skipped | login with an own member account (`.env.crawler`). **Only permitted in agreement with the VSE; without that agreement this source must not be used.** Served by the MCP tools only with `EXPOSE_VSE=true` | weekly crawl (search only) | optional |
 | Full-text index (ElCom without Marktberichte, all building-law commentaries) | text of the documents above in SQLite | same sources, crawled politely | weekly | 15.11.2026 |
 | Kanton Zug: Kommentar PBG und V PBG | 202 web pages (one per paragraph) | robots.txt only blocks `/.magnolia` | live, 1 h | 15.11.2026 |
 | Kanton Luzern: baurecht.lu.ch | 245 PDFs (Erläuterungen PBG, Anwendungshilfen, ...) | robots allows; **site disclaimer forbids public/commercial reuse without written consent** | live, 1 h | 15.11.2026 |
 | Kanton Nidwalden: Praxishilfe PBG | 1 PDF (Version 5, ~450'000 characters) | no robots.txt; no usage text found | live, 1 h | 15.11.2026 |
 | Kanton St. Gallen: Handbuch PBG, Kreisschreiben | 7 PDFs; the handbook is a real article-by-article commentary (state 10.10.2023); one PDF is the superseded old version | `/content/` blocked but `/content/dam/` allowed; PDFs are served under `/recht/` (not blocked) | live, 1 h | 15.11.2026 |
-| Kanton Thurgau: Erläuterungen zum PBG | 10 PDFs (chapters 1-9, change history) | only `/route/` blocked | live, 1 h | 15.11.2026 |
+| Kanton Thurgau: Erläuterungen zum PBG | 10 PDFs (chapters 1-9, change history) | `/route/` blocked for all; **since December 2026 the robots.txt names and blocks AI crawlers** (GPTBot, ClaudeBot and others). Kept by decision of the project owner 27.12.2026, exception to the rule below; no written consent on file | live, 1 h | 15.11.2026 |
 | Kanton Aargau: Erläuterungen Bau- und Nutzungsrecht (BNR) | 3 PDFs (BNR 3.1 is from 2014, corrections 2019, IVHB 2026) | path not blocked; official source (replaces the law-firm site) | live, 1 h | 15.11.2026 |
 | Kanton Graubünden: Arbeitshilfe KRG, Wegleitungen Nutzungsplanung | 39 PDFs; **Arbeitshilfe KRG is from 2010 and partly outdated**; some are presentations or leaflets | path not blocked; **site notice requires written consent for reuse for public/commercial purposes** | live, 1 h | 15.11.2026 |
 | Kanton Obwalden: Praxishandbuch Bauen ausserhalb der Bauzone | 1 PDF (state 01.01.2025); covers only building outside the building zone | robots.txt empty | live, 1 h | 15.11.2026 |
 
-Usage notes: sources marked above as requiring written consent (Luzern, Graubünden, Swissgrid) forbid reuse for public or commercial purposes without consent; use the index internally only and check the terms of every source before wider use. Federal sites: the legal notice could not be read automatically.
+Usage notes: sources marked above as requiring written consent (Luzern, Graubünden, Swissgrid) forbid reuse for public or commercial purposes without consent; use the index internally only and check the terms of every source before wider use. 
+Federal sites (admin.ch), read on 27.12.2026: the general legal notice (<https://www.admin.ch/de/rechtliches>) reserves copyright and asks for prior written consent for the reproduction of any element. Whether that covers an internal index, and how far official documents are protected at all, was **not** assessed; see `docs/legal-gate.md`.
 
 ## Proposed (waiting for approval, not built)
 
@@ -69,6 +77,6 @@ refer to the cantonal BNR. Based on search results and partial site review; a hi
 ## Rules
 
 - Public, official sources only (VSE excepted, see approval above); respect robots.txt and terms of use.
-- Hosts whose robots.txt blocks AI crawlers are not included without written consent.
+- Hosts whose robots.txt blocks AI crawlers are not included without written consent. Exception: Kanton Thurgau (decision of the project owner, 27.12.2026).
 - Praxishilfen and commentaries are not legally binding; answers must link to the original page.
 - No credentials in code, image or repository.

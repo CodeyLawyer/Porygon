@@ -903,7 +903,8 @@ mcp = FastMCP(
     instructions=(
         "Porygon gives access to public documents of Swiss energy and telecom regulation: ElCom "
         "(Weisungen, Mitteilungen, Verfuegungen, Berichte, Stellungnahmen, FAQ, Medienmitteilungen), "
-        "ESTI, BFE, Swissgrid, Pronovo, EDOEB, BACS, BAKOM, EnDK, EnergieSchweiz, commentaries on "
+        "ESTI, BFE, Swissgrid, Pronovo, EDOEB, BACS, BAKOM, EnDK, EnergieSchweiz, Preisueberwacher, "
+        "METAS, BKB and KBOB (public procurement), BAFU, ComCom, WEKO, commentaries on "
         "cantonal building law (ZG, LU, NW, SG, TG, AG, GR, OW) and, if enabled, VSE association "
         "documents. No law texts and no court decisions.\n"
         "How to use it:\n"
@@ -1282,13 +1283,16 @@ EXPOSE_VSE = os.environ.get("EXPOSE_VSE", "").lower() in {"1", "true", "yes"}
 SOURCE_LABEL = {
     "elcom": "ElCom", "baurecht": "Baurecht", "esti": "ESTI", "bfe": "BFE",
     "swissgrid": "Swissgrid", "pronovo": "Pronovo", "edoeb": "EDÖB", "bacs": "BACS",
-    "bakom": "BAKOM", "endk": "EnDK", "energieschweiz": "EnergieSchweiz", "vse": "VSE (Mitgliederinhalt)",
+    "bakom": "BAKOM", "endk": "EnDK", "energieschweiz": "EnergieSchweiz",
+    "preisueberwacher": "Preisüberwacher", "metas": "METAS", "bkb": "BKB", "kbob": "KBOB", "bafu": "BAFU",
+    "comcom": "ComCom", "weko": "WEKO", "vse": "VSE (Mitgliederinhalt)",
 }
 
 
 def _search_sources(source: Optional[str]) -> list[str]:
     allowed = ["elcom", "baurecht", "esti", "bfe", "swissgrid", "pronovo", "edoeb", "bacs", "bakom",
-               "endk", "energieschweiz"] + (["vse"] if EXPOSE_VSE else [])
+               "endk", "energieschweiz", "preisueberwacher", "metas", "bkb", "kbob", "bafu", "comcom",
+               "weko"] + (["vse"] if EXPOSE_VSE else [])
     if not source:
         return allowed
     s = source.strip().lower()
@@ -1314,14 +1318,20 @@ async def search_documents(
     Federal Data Protection Commissioner), "bacs" (cyber security, reporting duty for critical
     infrastructure), "bakom" (telecom regulation, broadband, prices), "endk" (energy directors
     of the cantons: positions, MuKEn model provisions), "energieschweiz" (EV charging
-    infrastructure, municipalities, companies, renewables; practice pages), "vse" (VSE
-    association documents, member content; only if enabled). Omit source to search all. The index is rebuilt
+    infrastructure, municipalities, companies, renewables; practice pages), "preisueberwacher"
+    (price supervisor: gas, district heating, water and electricity tariffs, recommendations),
+    "metas" (metering of electricity and heat, EV charging stations, verification), "bkb" and
+    "kbob" (public procurement: guides, model contracts, price adjustment), "bafu" (enforcement
+    aids: NISV for power lines and mobile antennas, noise, soil, EIA, refrigerants), "comcom"
+    (telecom network access, interconnection, decisions), "weko" (competition law notices and
+    leaflets), "vse" (VSE association documents, member content; only if enabled). Omit source to search all. The index is rebuilt
     weekly, so very recent documents may be missing; list_* tools are always current.
 
     Args:
         query: Words that must all appear (prefix match, e.g. "Grundversorgung Eigenproduktion").
         source: Optional "elcom", "baurecht", "esti", "bfe", "swissgrid", "pronovo", "edoeb",
-            "bacs", "bakom", "endk" or "energieschweiz".
+            "bacs", "bakom", "endk", "energieschweiz", "preisueberwacher", "metas", "bkb", "kbob",
+            "bafu", "comcom" or "weko".
         category: Optional category filter (partial match, e.g. "Thurgau", "Weisung").
         limit: Maximum hits (default 8, max 30).
     Returns hits with id, source, category, title, URL and a text snippet ([word] marks
@@ -1442,6 +1452,13 @@ SOURCE_INFO = {
     "bakom": ("Telekom-Regulierung (Breitband, Fernmeldedienste, Preise)", "search_documents"),
     "endk": ("Stellungnahmen und Publikationen der Energiedirektoren, MuKEn", "search_documents"),
     "energieschweiz": ("Praxisseiten: Ladeinfrastruktur, Gemeinden, Unternehmen, Erneuerbare", "search_documents"),
+    "preisueberwacher": ("Gas-, Fernwärme-, Wasser- und Stromtarife, Empfehlungen, FAQ", "search_documents"),
+    "metas": ("Messwesen: Elektrizitäts- und Wärmezähler, Ladestationen, Eichung", "search_documents"),
+    "bkb": ("Öffentliche Beschaffung: Leitfäden, Empfehlungen, AGB des Bundes", "search_documents"),
+    "kbob": ("Bau- und Planerbeschaffung: Leitfäden, Musterverträge, Preisänderungen", "search_documents"),
+    "bafu": ("Vollzugshilfen: NISV, Lärm, Boden, Altlasten, UVP, Kältemittel, Wasserkraft", "search_documents"),
+    "comcom": ("Netzzugang, Interkonnektion, Glasfaser, Konzessionen, Entscheide", "search_documents"),
+    "weko": ("Kartellrecht: Bekanntmachungen, Merkblätter, Submissionsabreden", "search_documents"),
     "vse": ("VSE-Verbandsdokumente (Mitgliederinhalt)", "search_documents"),
 }
 
