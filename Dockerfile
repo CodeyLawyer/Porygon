@@ -1,5 +1,5 @@
 # Two images from one file: `server` (default, small) and `crawler` (adds Tesseract OCR).
-FROM python:3.12-slim AS base
+FROM python:3.15-slim AS base
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
